@@ -28,7 +28,7 @@ const inRJ = (lat, lng) => lat > RJ_BBOX[1] && lat < RJ_BBOX[3] && lng > RJ_BBOX
 
 /* ================= dados (no aparelho) ================= */
 const LS = 'roteiro-rio-v2';
-const blank = () => ({ v: 2, trip: { name: 'Minha viagem', people: ['Eu', 'Acompanhante'], budget: 0, mode: 'car', u: 0 }, days: [], stops: [], exps: [], del: {}, done: {}, style: 'padrao', created: false });
+const blank = () => ({ v: 2, trip: { name: 'Minha viagem', people: ['Eu', 'Acompanhante'], budget: 0, mode: 'car', u: 0 }, days: [], stops: [], exps: [], stays: [], at: null, del: {}, done: {}, style: 'padrao', created: false });
 let D = (() => { try { const o = JSON.parse(localStorage.getItem(LS)); if (o && o.v === 2) return Object.assign(blank(), o); } catch (e) { } return blank(); })();
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(D)); } catch (e) { toast('Sem espaço para salvar no aparelho'); } };
 const commit = () => { save(); render(); };
@@ -41,6 +41,12 @@ const isDone = id => !!D.done[id];
 const people = () => D.trip.people || ['Eu', 'Acompanhante'];
 const modeOf = id => (dayOf(id) || {}).mode || D.trip.mode || 'car';
 const touch = o => { o.u = Date.now(); return o; };
+const stays = () => D.stays || (D.stays = []);
+// hospedagem válida para um dia (pelas datas; sem datas vale para a viagem toda)
+function stayFor(dayId) { const ss = stays().filter(hasLL); if (!ss.length) return null; const d = dayOf(dayId);
+  if (d && d.date) { const m = ss.find(h => (!h.from || h.from <= d.date) && (!h.to || h.to >= d.date)); if (m) return m; }
+  return ss.find(h => !h.from && !h.to) || ss[0]; }
+const atHome = day => { const h = stayFor(day); return !!(h && D.at && D.at.k === 'home' && Date.now() - D.at.t < 12 * 3600e3); };
 function upsert(arr, o) { const i = D[arr].findIndex(x => x.id === o.id); touch(o); if (i >= 0) D[arr][i] = o; else D[arr].push(o); }
 function remove(arr, id) { D[arr] = D[arr].filter(x => x.id !== id); D.del[id] = Date.now(); }
 
@@ -87,12 +93,27 @@ const legTxt = (l, id) => !l ? '' : modeOf(id) === 'transit' ? `${ico('bus', 'sm
 
 /* ================= links de navegação ================= */
 const ll = s => s.lat + ',' + s.lng;
-const gmTo = s => `https://www.google.com/maps/dir/?api=1&destination=${ll(s)}&travelmode=${MODE_GM[modeOf(s.day)] || 'driving'}`;
-const gmLeg = (a, b) => `https://www.google.com/maps/dir/?api=1&origin=${ll(a)}&destination=${ll(b)}&travelmode=${MODE_GM[modeOf(b.day)] || 'driving'}`;
+const gmTo = (s, day = s.day) => `https://www.google.com/maps/dir/?api=1&destination=${ll(s)}&travelmode=${MODE_GM[modeOf(day)] || 'driving'}`;
+const gmLeg = (a, b, day = b.day || a.day) => `https://www.google.com/maps/dir/?api=1&origin=${ll(a)}&destination=${ll(b)}&travelmode=${MODE_GM[modeOf(day)] || 'driving'}`;
 // parada anterior do mesmo dia (com local) — origem do trecho
 const prevOf = s => { const l = stopsOf(s.day), i = l.indexOf(s); for (let k = i - 1; k >= 0; k--) if (hasLL(l[k])) return [l[k], k + 1]; return null; };
 const nextOf = s => { const l = stopsOf(s.day), i = l.indexOf(s); for (let k = i + 1; k < l.length; k++) if (hasLL(l[k])) return [l[k], k + 1]; return null; };
 // botão de trecho "2 → 3" que abre o Google Maps do ponto anterior até este
+// como chegar a um ponto: do ponto anterior, da hospedagem ou de onde estou — a principal muda conforme o contexto
+function routeButtons(s, n, c) {
+  const pv = prevOf(s), h = stayFor(s.day), home = atHome(s.day);
+  const opts = [];
+  if (pv) opts.push({ k: 'prev', main: `Trajeto ${pv[1]} → ${n} no Google Maps`, alt: `Do ponto ${pv[1]}`, icon: 'nav', url: gmLeg(pv[0], s), sub: `Saindo de ${pv[0].name}` });
+  if (h) opts.push({ k: 'home', main: `Da hospedagem → ${n} no Google Maps`, alt: 'Da hospedagem', icon: 'home', url: gmLeg(h, s, s.day), sub: `Saindo de ${h.name}` });
+  opts.push({ k: 'gps', main: `Ir até o ponto ${n} no Google Maps`, alt: 'De onde estou', icon: 'locate', url: gmTo(s), sub: 'Saindo da sua localização atual' });
+  const pk = home ? 'home' : pv ? 'prev' : h ? 'home' : 'gps', p = opts.find(o => o.k === pk), rest = opts.filter(o => o !== p);
+  return `<a class="btn pri" style="width:100%;background:${c}" href="${p.url}" target="_blank" rel="noopener">${ico(p.icon === 'home' ? 'home' : 'nav')}${esc(p.main)}</a>
+  <p class="tiny mut" style="margin:6px 0 10px;text-align:center">${esc(p.sub)}</p>
+  <div class="btns alt" style="margin-bottom:10px">${rest.map(o => `<a class="btn line sm" href="${o.url}" target="_blank" rel="noopener">${ico(o.icon, 'sm')}${esc(o.alt)}</a>`).join('')}<a class="btn line sm" href="${wazeTo(s)}" target="_blank" rel="noopener">Waze</a></div>`;
+}
+// trecho até a hospedagem (marca que você foi para lá)
+function homeLink(from, day, label) { const h = stayFor(day); if (!h || !from || !hasLL(from)) return '';
+  return `<a class="legl" href="${gmLeg(from, h, day)}" data-at="home" target="_blank" rel="noopener"><b>${label} → ${ico('home', 'sm')}</b><span>${esc(h.name)}</span><em>${ico('nav', 'sm')}Maps</em></a>`; }
 function legLink(s, j, legs, cls = 'legl') {
   const p = prevOf(s); if (!p || !hasLL(s)) return '';
   return `<a class="${cls}" href="${gmLeg(p[0], s)}" target="_blank" rel="noopener" aria-label="Trajeto do ponto ${p[1]} ao ${j + 1} no Google Maps"><b>${p[1]} → ${j + 1}</b>${legs[s.id] ? `<span>${legTxt(legs[s.id], s.day)}</span>` : ''}<em>${ico('nav', 'sm')}Maps</em></a>`;
@@ -111,7 +132,7 @@ const STYLE = {
   sat: { version: 8, sources: { sat: { type: 'raster', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], tileSize: 256, maxzoom: 19, attribution: 'Imagens © Esri, Maxar, Earthstar Geographics' } }, layers: [{ id: 'sat', type: 'raster', source: 'sat' }] }
 };
 const STYLE_NAMES = { padrao: 'Padrão', claro: 'Claro', sat: 'Satélite' };
-let map = null, markers = [], meMarker = null, dropMarker = null, mapReady = false;
+let map = null, markers = [], stayMarkers = [], meMarker = null, dropMarker = null, mapReady = false;
 function initMap() {
   if (!window.maplibregl) { toast('Não foi possível carregar o mapa'); return; }
   map = new maplibregl.Map({ container: 'map', style: STYLE[D.style] || STYLE.padrao, center: [-43.2, -22.92], zoom: 10, attributionControl: false, pitchWithRotate: false, dragRotate: false, maxBounds: [[-47.5, -25], [-38.5, -19]] });
@@ -160,9 +181,21 @@ function drawMarkers() {
   }
 }
 function padding() { const h = sheetVisible(); return { top: 140, bottom: Math.min(h, innerHeight * .6) + 30, left: 40, right: 70 }; }
+function drawStays() {
+  stayMarkers.forEach(m => m.remove()); stayMarkers = [];
+  if (!map || !D.created) return;
+  const list = U.view === 'all' ? stays().filter(hasLL) : [stayFor(curDay())].filter(Boolean);
+  for (const h of list) {
+    const el = document.createElement('div'); el.className = 'mk';
+    el.innerHTML = `<button class="homepin" aria-label="Hospedagem: ${esc(h.name)}">${ico('home', 'sm')}</button>`;
+    el.addEventListener('click', ev => { ev.stopPropagation(); openStay(h.id); });
+    stayMarkers.push(new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([h.lng, h.lat]).addTo(map));
+    el.removeAttribute('aria-label'); el.removeAttribute('role'); el.tabIndex = -1;
+  }
+}
 function fitView(instant) {
   if (!map) return;
-  const pts = visibleDays().flatMap(id => stopsOf(id).filter(hasLL));
+  const pts = visibleDays().flatMap(id => stopsOf(id).filter(hasLL)); if (U.view !== 'all' && pts.length) { const h = stayFor(curDay()); if (h && pts.some(p => hav(p, h) < 40)) pts.push(h); }
   if (!pts.length) { map.easeTo({ center: [-43.2, -22.92], zoom: 10, padding: padding(), duration: instant ? 0 : 600 }); return; }
   const b = new maplibregl.LngLatBounds(); pts.forEach(s => b.extend([s.lng, s.lat]));
   map.fitBounds(b, { padding: padding(), maxZoom: 15.5, duration: instant ? 0 : 700 });
@@ -170,7 +203,7 @@ function fitView(instant) {
 function flyTo(lng, lat, z = 15.5) { if (map) map.flyTo({ center: [lng, lat], zoom: Math.max(map.getZoom(), z), padding: padding(), duration: 800 }); }
 function setStyle(k) { if (!map || !STYLE[k]) return; D.style = k; save(); mapReady = false; map.setStyle(STYLE[k]); renderLayers(); }
 function onMapClick(e) {
-  if (U.pick || (e.originalEvent && e.originalEvent.target && e.originalEvent.target.closest && e.originalEvent.target.closest('.pin,.drop,.me'))) return;
+  if (U.pick || (e.originalEvent && e.originalEvent.target && e.originalEvent.target.closest && e.originalEvent.target.closest('.pin,.drop,.me,.homepin'))) return;
   $('#layers').hidden = true;
   const f = map.queryRenderedFeatures(e.point).find(x => x.properties && x.properties.name && /poi|place|landuse|park|water_name|aeroway|transportation_name|mountain/.test((x.layer.id || '') + ' ' + (x.sourceLayer || '')));
   if (f) {
@@ -236,16 +269,22 @@ $('#q').addEventListener('input', e => { const q = e.target.value.trim(); $('#qx
   qT = setTimeout(async () => { try { showResults(await search(q), q); } catch (err) { if (err && err.name !== 'AbortError') { $('#results').hidden = false; $('#results').innerHTML = '<div class="res-empty">Sem conexão para buscar agora.</div>'; } } }, 320); });
 let acT = 0;
 document.addEventListener('input', e => {
-  if (e.target.id !== 'locq') return; const q = e.target.value.trim(), A = $('#ac'); clearTimeout(acT);
+  const inp = e.target; if (!inp.classList || !inp.classList.contains('acq')) return; const q = inp.value.trim(), A = inp.closest('.f').querySelector('.ac'), k = inp.dataset.k; clearTimeout(acT);
   if (q.length < 3) { A.hidden = true; return; }
   acT = setTimeout(async () => {
     A.hidden = false; A.innerHTML = '<div class="res-empty">Buscando…</div>';
     try { const l = await search(q, 'ed'); A._list = l;
-      A.innerHTML = l.length ? l.map((x, i) => `<button type="button" class="res" data-act="acpick" data-i="${i}"><span class="ri">${ico(CATS[x.cat][1], 'sm')}</span><span style="flex:1;min-width:0"><b>${esc(x.name)}</b><small>${esc(x.kind)}${x.sub ? ' · ' + esc(x.sub) : ''}</small></span></button>`).join('') : `<div class="res-empty">Nada encontrado. Tente com o bairro ou a cidade, ou marque no mapa.</div>`;
+      A.innerHTML = l.length ? l.map((x, i) => `<button type="button" class="res" data-act="acpick" data-k="${k}" data-i="${i}"><span class="ri">${ico(CATS[x.cat][1], 'sm')}</span><span style="flex:1;min-width:0"><b>${esc(x.name)}</b><small>${esc(x.kind)}${x.sub ? ' · ' + esc(x.sub) : ''}</small></span></button>`).join('') : `<div class="res-empty">Nada encontrado. Tente com o bairro ou a cidade, ou marque no mapa.</div>`;
     } catch (err) { if (err && err.name !== 'AbortError') A.innerHTML = '<div class="res-empty">Sem internet para buscar. Marque no mapa.</div>'; }
   }, 300);
 });
-document.addEventListener('keydown', e => { if (e.target.id === 'locq' && e.key === 'Enter') { e.preventDefault(); const l = $('#ac')?._list; if (l && l[0]) acPick(l[0]); } });
+document.addEventListener('keydown', e => { if (e.target.classList && e.target.classList.contains('acq') && e.key === 'Enter') { e.preventDefault(); const l = e.target.closest('.f').querySelector('.ac')._list; if (l && l[0]) pickAny(e.target.dataset.k, l[0]); } });
+function pickAny(k, x) {
+  if (k === 'stop') return acPick(x);
+  if (k === 'stay') { readStayKeep(); const auto = !draftStay.name || draftStay.name === draftStay._auto; Object.assign(draftStay, { lat: +x.lat.toFixed(6), lng: +x.lng.toFixed(6), addr: x.sub || '' }); if (auto) { draftStay.name = x.name; draftStay._auto = x.name; } editStay(draftStay); flyTo(x.lng, x.lat, 15); return; }
+  if (k === 'new') { U.newStay = x; const box = $('#newStay'); const f = $('#fNew [data-k=new]'); if (f) f.value = ''; const A = $('#fNew .ac'); if (A) A.hidden = true;
+    if (box) box.innerHTML = `<div class="locrow" style="margin:8px 0 0"><span style="color:var(--ok)">${ico('check')}</span><span class="tx"><b>${esc(x.name)}</b><span class="mut">${esc(x.sub || '')}</span></span></div>`; }
+}
 function acPick(x) {
   readStopKeep();
   const auto = !draft.name || draft.name === draft._auto;
@@ -313,6 +352,7 @@ function welcome() {
   <form id="fNew" class="soft">
     <label class="f">Nome da viagem<input name="tname" required value="Férias no Rio" maxlength="60"></label>
     <div class="g2"><label class="f">Primeiro dia<input type="date" name="start" required value="2027-01-09"></label><label class="f">Quantos dias<input type="number" name="n" min="1" max="30" value="3" required></label></div>
+    <div class="f">Onde vão se hospedar? <span class="mut" style="font-weight:400">(opcional)</span><div class="acw">${ico('home', 'sm')}<input class="acq" data-k="new" type="search" autocomplete="off" placeholder="Hotel, pousada ou endereço"></div><div class="ac" hidden></div><div id="newStay">${U.newStay ? `<div class="locrow" style="margin:8px 0 0"><span style="color:var(--ok)">${ico('check')}</span><span class="tx"><b>${esc(U.newStay.name)}</b><span class="mut">${esc(U.newStay.sub || '')}</span></span></div>` : ''}</div></div>
     <div class="g2"><label class="f">Seu nome<input name="p0" value="Eu" maxlength="24"></label><label class="f">Quem vai junto<input name="p1" value="Acompanhante" maxlength="24"></label></div>
     <div class="btns fill"><button class="btn pri">Criar viagem</button></div>
   </form>
@@ -325,6 +365,9 @@ function renderHoje() {
   const i = dayIdx(id), d = dayOf(id), c = dcol(id), list = stopsOf(id), done = list.filter(s => isDone(s.id)).length, nx = list.find(s => !isDone(s.id)), legs = legsOf(id);
   const spent = D.exps.filter(x => x.day === id).reduce((a, x) => a + num(x.amount), 0);
   let h = `<div class="shead"><div><div class="eyebrow">Dia ${i + 1} · ${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</div><h2>${esc(d.title || 'Roteiro do dia')}</h2></div><div class="ring" style="--p:${list.length ? done / list.length * 100 : 0};--c:${c}"><span>${done}/${list.length}</span></div></div>`;
+  const stay = stayFor(id);
+  h += stay ? `<button class="homebar" data-act="stay" data-id="${esc(stay.id)}"><span class="hi">${ico('home', 'sm')}</span><span class="ht"><small>${atHome(id) ? 'Você está na hospedagem' : 'Hospedagem'}</small><b>${esc(stay.name)}</b></span><span class="hgo">${ico('nav', 'sm')}Ir</span></button>`
+    : `<button class="homebar ghost" data-act="addstay"><span class="hi">${ico('home', 'sm')}</span><span class="ht"><b>Adicionar hospedagem</b><small>Aparece em todos os dias e leva você de volta</small></span>${ico('plus', 'sm')}</button>`;
   if (!list.length) return h + `<div class="soft"><b>Nenhum ponto neste dia.</b><p class="mut tiny" style="margin:4px 0 12px">Busque um lugar lá em cima ou adicione direto.</p><button class="btn pri" data-act="addstop" data-id="${esc(id)}">${ico('plus')}Adicionar ponto</button></div>`;
   if (nx) {
     const n = list.indexOf(nx) + 1, lg = legs[nx.id], away = U.pos && hasLL(nx) ? hav(U.pos, nx) : null;
@@ -332,20 +375,20 @@ function renderHoje() {
     h += `<div class="nextc" style="--c:${c}"><div class="row"><span class="badge">${n}</span><div style="flex:1"><div class="eyebrow">${done ? 'Próxima parada' : 'Primeira parada'}${nx.time ? ' · ' + esc(nx.time) : ''}</div><h3>${esc(nx.name)}</h3>
       <div class="meta"><span>${ico(CATS[nx.cat]?.[1] || 'pin', 'sm')}${esc(CATS[nx.cat]?.[0] || '')}</span>${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : (lg && done ? `<span>${legTxt(lg, id)}</span>` : '')}</div>
       ${nx.note ? `<p class="tiny" style="margin:8px 0 0;color:var(--ink-2)">${esc(nx.note)}</p>` : ''}</div></div>
-      ${(() => { const pv = prevOf(nx);
-        if (!hasLL(nx)) return `<div class="btns fill"><button class="btn pri" data-act="edit" data-id="${esc(nx.id)}">${ico('pin')}Definir local no mapa</button></div>`;
-        return `<div class="btns fill" style="margin-bottom:8px">${pv ? `<a class="btn pri" href="${gmLeg(pv[0], nx)}" target="_blank" rel="noopener">${ico('nav')}Trajeto ${pv[1]} → ${n} no Google Maps</a>` : `<a class="btn pri" href="${gmTo(nx)}" target="_blank" rel="noopener">${ico('nav')}Ir até o ponto ${n} no Google Maps</a>`}</div>
-        <div class="btns fill">${pv ? `<a class="btn line sm" href="${gmTo(nx)}" target="_blank" rel="noopener">${ico('locate', 'sm')}De onde estou</a>` : `<a class="btn line sm" href="${wazeTo(nx)}" target="_blank" rel="noopener">Waze</a>`}<button class="btn tonal sm" data-act="done" data-id="${esc(nx.id)}">${ico('check', 'sm')}Cheguei no ${n}</button></div>`; })()}
+      ${hasLL(nx) ? routeButtons(nx, n, c) + `<div class="btns fill"><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei no ${n}</button></div>` : `<div class="btns fill"><button class="btn pri" data-act="edit" data-id="${esc(nx.id)}">${ico('pin')}Definir local</button><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei</button></div>`}
       ${after ? `<p class="tiny mut" style="margin:12px 0 0">Depois: <b style="color:var(--ink)">${esc(after.name)}</b>${after.time ? ' às ' + esc(after.time) : ''}${legs[after.id] ? ' · ' + fmtMin(legs[after.id][0]) : ''}</p>` : '<p class="tiny mut" style="margin:12px 0 0">Última parada do dia</p>'}</div>`;
   } else {
     const nd = days()[i + 1];
     h += `<div class="nextc" style="--c:var(--ok)"><div class="row"><span class="badge">${ico('check')}</span><div><div class="eyebrow">Dia ${i + 1} completo</div><h3>Todos os ${list.length} pontos visitados</h3></div></div>${nd ? `<button class="btn tonal" data-act="view" data-id="${esc(nd.id)}">Ver o dia ${i + 2}</button>` : '<p class="tiny mut" style="margin:0">Fim do roteiro. Boa volta!</p>'}</div>`;
   }
   h += `<div class="sec"><h3>Linha do tempo</h3><button class="link" data-act="addstop" data-id="${esc(id)}">${ico('plus', 'sm')}Ponto</button></div><ol class="tl" style="--c:${c}">`;
+  const firstLL = list.find(hasLL), lastLL = [...list].reverse().find(hasLL);
+  if (stay && firstLL) h += `<li class="hrow"><time>Saída</time><button class="dot hdot" data-act="stay" data-id="${esc(stay.id)}" aria-label="Hospedagem">${ico('home', 'sm')}</button><button class="tb" data-act="stay" data-id="${esc(stay.id)}"><b>${esc(stay.name)}</b><small>Hospedagem</small></button></li><li class="leg"><span></span><i></i><a class="legl" href="${gmLeg(stay, firstLL, id)}" target="_blank" rel="noopener"><b>${ico('home', 'sm')} → ${list.indexOf(firstLL) + 1}</b><span>${esc(firstLL.name)}</span><em>${ico('nav', 'sm')}Maps</em></a></li>`;
   list.forEach((s, j) => {
     if (j) { const lk = legLink(s, j, legs); if (lk) h += `<li class="leg"><span></span><i></i>${lk}</li>`; }
     h += `<li class="${isDone(s.id) ? 'done' : ''}${s === nx ? ' now' : ''}"><time>${esc(s.time || '—')}</time><button class="dot" data-act="toggle" data-id="${esc(s.id)}" aria-label="${isDone(s.id) ? 'Desmarcar' : 'Marcar visitado'}: ${esc(s.name)}">${isDone(s.id) ? ico('check', 'sm') : j + 1}</button><button class="tb" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(CATS[s.cat]?.[0] || '')}${hasLL(s) ? '' : ' · <span style="color:var(--acc)">sem local</span>'}</small></button></li>`;
   });
+  if (stay && lastLL) h += `<li class="leg"><span></span><i></i>${homeLink(lastLL, id, list.indexOf(lastLL) + 1)}</li><li class="hrow"><time>Volta</time><button class="dot hdot" data-act="stay" data-id="${esc(stay.id)}" aria-label="Hospedagem">${ico('home', 'sm')}</button><button class="tb" data-act="stay" data-id="${esc(stay.id)}"><b>${esc(stay.name)}</b><small>Fim do dia</small></button></li>`;
   h += `</ol>`;
   const url = gmDay(list.filter(s => !isDone(s.id)), true);
   h += `<div class="btns fill" style="margin-top:16px">${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Rota do restante</a>` : ''}<button class="btn line sm" data-act="addexp" data-id="${esc(id)}">${ico('wallet', 'sm')}Gasto · ${brl(spent)}</button></div>`;
@@ -395,6 +438,7 @@ function renderMais() {
     <button class="li" data-act="offline"><span class="lic">${ico('cloud')}</span><span><b>Salvar mapas para usar offline</b><small>Baixa o mapa das regiões do roteiro</small></span>${ico('chev', 'chev')}</button>`;
   h += `</div>`;
   if (D.created) h += `<div class="sec"><h3>Viagem</h3></div><div class="list"><button class="li" data-act="trip"><span class="lic">${ico('gear')}</span><span><b>Nome, pessoas e orçamento</b><small>${esc(people().join(' e '))}${D.trip.budget ? ' · ' + brl(D.trip.budget) : ''}</small></span>${ico('chev', 'chev')}</button>
+    <button class="li" data-act="stays"><span class="lic">${ico('home')}</span><span><b>Hospedagem</b><small>${stays().length ? esc(stays().map(h => h.name).join(' · ')) : 'Onde vocês vão ficar'}</small></span>${ico('chev', 'chev')}</button>
     <button class="li" data-act="layers"><span class="lic">${ico('layers')}</span><span><b>Tipo de mapa</b><small>${STYLE_NAMES[D.style] || 'Padrão'}</small></span>${ico('chev', 'chev')}</button></div>`;
   h += `<div class="sec"><h3>Dados</h3></div><div class="list">${D.created ? `<button class="li" data-act="export"><span class="lic">${ico('download')}</span><span><b>Baixar cópia de segurança</b><small>Arquivo com todo o roteiro e gastos</small></span>${ico('chev', 'chev')}</button>` : ''}
     <label class="li" style="cursor:pointer"><span class="lic">${ico('upload')}</span><span><b>Restaurar de um arquivo</b><small>Abre uma cópia de segurança</small></span><input type="file" id="importFile" accept="application/json,.json" hidden></label>
@@ -409,12 +453,22 @@ function renderStopCard(id) {
   <div class="meta" style="margin:-6px 0 12px"><span>${ico(CATS[s.cat]?.[1] || 'pin', 'sm')}${esc(CATS[s.cat]?.[0] || '')}</span>${lg ? `<span>${legTxt(lg, s.day)} da parada anterior</span>` : ''}${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : ''}${isDone(s.id) ? `<span style="color:var(--ok)">${ico('check', 'sm')}Visitado</span>` : ''}</div>
   ${s.addr ? `<p class="tiny mut" style="margin:0 0 10px">${esc(s.addr)}</p>` : ''}${s.note ? `<div class="soft tiny" style="margin:0 0 14px;white-space:pre-wrap">${esc(s.note)}</div>` : ''}
   ${(() => { if (!hasLL(s)) return `<div class="btns fill" style="margin-bottom:10px"><button class="btn pri" data-act="edit" data-id="${esc(s.id)}">${ico('pin')}Definir local no mapa</button></div>`;
-    const pv = prevOf(s), nt = nextOf(s);
-    return `<div class="eyebrow" style="margin:0 0 8px">Como chegar ao ponto ${n}</div>
-    ${pv ? `<a class="btn pri" style="width:100%;background:${c};margin-bottom:8px" href="${gmLeg(pv[0], s)}" target="_blank" rel="noopener">${ico('nav')}Trajeto ${pv[1]} → ${n} no Google Maps</a><p class="tiny mut" style="margin:-2px 0 10px;text-align:center">Saindo de ${esc(pv[0].name)}</p>` : ''}
-    <div class="btns fill" style="margin-bottom:10px"><a class="btn ${pv ? 'line' : 'pri'} sm" ${pv ? '' : `style="background:${c}"`} href="${gmTo(s)}" target="_blank" rel="noopener">${ico('locate', 'sm')}De onde estou</a><a class="btn line sm" href="${wazeTo(s)}" target="_blank" rel="noopener">Waze</a></div>
-    ${nt ? `<a class="legl wide" href="${gmLeg(s, nt[0])}" target="_blank" rel="noopener"><b>Próximo trecho ${n} → ${nt[1]}</b><span>${esc(nt[0].name)}</span><em>${ico('nav', 'sm')}Maps</em></a>` : ''}`; })()}
+    const nt = nextOf(s), hl = homeLink(s, s.day, n);
+    return `<div class="eyebrow" style="margin:0 0 8px">Como chegar ao ponto ${n}</div>${routeButtons(s, n, c)}
+    ${nt || hl ? `<div class="eyebrow" style="margin:14px 0 8px">Saindo daqui</div><div class="stack8">${nt ? `<a class="legl" href="${gmLeg(s, nt[0])}" target="_blank" rel="noopener"><b>${n} → ${nt[1]}</b><span>${esc(nt[0].name)}</span><em>${ico('nav', 'sm')}Maps</em></a>` : ''}${hl}</div>` : ''}<div style="height:12px"></div>`; })()}
   <div class="btns fill"><button class="btn tonal" data-act="toggle" data-id="${esc(s.id)}">${ico('check')}${isDone(s.id) ? 'Desmarcar visita' : 'Já visitei'}</button><button class="btn line" data-act="edit" data-id="${esc(s.id)}">${ico('edit')}Editar</button></div>`;
+}
+function renderStayCard(id) {
+  const h = stays().find(x => x.id === id); if (!h) { U.stay = null; return renderTab(); }
+  const day = curDay(), list = day ? stopsOf(day) : [], last = [...list].reverse().find(s => isDone(s.id) && hasLL(s)), ln = last ? list.indexOf(last) + 1 : 0;
+  const range = h.from || h.to ? ` · ${h.from ? fmtDay(h.from, { day: 'numeric', month: 'short' }) : 'início'} a ${h.to ? fmtDay(h.to, { day: 'numeric', month: 'short' }) : 'fim'}` : ' · todos os dias';
+  return `<div class="shead"><button class="btn line ic sm" data-act="closestay" aria-label="Voltar">${ico('back', 'sm')}</button><div style="flex:1"><div class="eyebrow">Hospedagem${esc(range)}</div><h2>${esc(h.name)}</h2></div></div>
+  ${h.addr ? `<p class="tiny mut" style="margin:-6px 0 14px">${esc(h.addr)}</p>` : ''}
+  <div class="eyebrow" style="margin:0 0 8px">Ir para a hospedagem</div>
+  <a class="btn pri" style="width:100%;margin-bottom:8px;background:#0f1720" href="${gmTo(h, day)}" data-at="home" target="_blank" rel="noopener">${ico('home')}De onde estou até a hospedagem</a>
+  <div class="btns fill" style="margin-bottom:12px">${last ? `<a class="btn line sm" href="${gmLeg(last, h, day)}" data-at="home" target="_blank" rel="noopener">${ico('nav', 'sm')}Do ponto ${ln}</a>` : ''}<a class="btn line sm" href="${wazeTo(h)}" data-at="home" target="_blank" rel="noopener">Waze</a></div>
+  ${atHome(day) ? `<div class="banner">${ico('info', 'sm')}<span>Marcado que vocês foram para a hospedagem: o próximo trajeto já sai daqui.</span></div>` : ''}
+  <div class="btns fill"><button class="btn tonal sm" data-act="athome">${ico('check', 'sm')}Estou na hospedagem</button><button class="btn line sm" data-act="editstay" data-id="${esc(h.id)}">${ico('edit', 'sm')}Editar</button></div>`;
 }
 function renderPlaceCard() {
   const p = U.place, ds = days(), cd = curDay();
@@ -425,12 +479,12 @@ function renderPlaceCard() {
 function renderTab() { return { hoje: renderHoje, roteiro: renderRoteiro, gastos: renderGastos, mais: renderMais }[U.tab](); }
 function renderSheet() {
   const b = $('#sbody'), st = b.scrollTop;
-  b.innerHTML = U.place ? renderPlaceCard() : U.sel ? renderStopCard(U.sel) : renderTab();
-  const key = U.place ? 'p' + U.place.lat : U.sel ? 's' + U.sel : 't' + U.tab;
+  b.innerHTML = U.place ? renderPlaceCard() : U.stay ? renderStayCard(U.stay) : U.sel ? renderStopCard(U.sel) : renderTab();
+  const key = U.place ? 'p' + U.place.lat : U.stay ? 'h' + U.stay : U.sel ? 's' + U.sel : 't' + U.tab;
   b.scrollTop = key === U.lastCard ? st : 0; U.lastCard = key;
 }
 function render() {
-  header(); chips(); renderSheet(); drawMarkers(); drawRoutes();
+  header(); chips(); renderSheet(); drawMarkers(); drawStays(); drawRoutes();
   document.querySelectorAll('.nav button').forEach(x => x.classList.toggle('on', x.dataset.tab === U.tab));
   const key = U.view + '|' + visibleDays().map(id => stopsOf(id).filter(hasLL).map(s => s.id + s.lat + s.lng).join()).join('/');
   if (map && key !== U.fitted && !U.place && !U.pick) { U.fitted = key; fitView(); }
@@ -450,17 +504,36 @@ function editStop(s) {
   draft = { ...s };
   const isNew = !D.stops.some(x => x.id === s.id);
   modal(`<h2>${isNew ? 'Novo ponto' : 'Editar ponto'}</h2><form id="fStop">
-  <div class="f">Onde fica?<div class="acw">${ico('search', 'sm')}<input id="locq" type="search" autocomplete="off" enterkeyhint="search" placeholder="${hasLL(draft) ? 'Buscar outro local' : 'Ex.: AquaRio, Praia de Botafogo 300'}" aria-label="Buscar o local pelo nome ou endereço"></div><div class="ac" id="ac" hidden></div></div>
+  <div class="f">Onde fica?<div class="acw">${ico('search', 'sm')}<input id="locq" class="acq" data-k="stop" type="search" autocomplete="off" enterkeyhint="search" placeholder="${hasLL(draft) ? 'Buscar outro local' : 'Ex.: AquaRio, Praia de Botafogo 300'}" aria-label="Buscar o local pelo nome ou endereço"></div><div class="ac" id="ac" hidden></div></div>
   <div class="locrow"><span style="color:${hasLL(draft) ? 'var(--ok)' : 'var(--mut)'}">${ico(hasLL(draft) ? 'check' : 'pin')}</span><span class="tx"><b>${hasLL(draft) ? 'Local encontrado' : 'Digite o nome acima'}</b><span class="mut">${hasLL(draft) ? esc(draft.addr || `${draft.lat.toFixed(5)}, ${draft.lng.toFixed(5)}`) : 'O app acha o local sozinho. Se preferir, marque no mapa.'}</span></span><button type="button" class="btn line sm" data-act="pick">${hasLL(draft) ? 'Ajustar' : 'No mapa'}</button></div>
   <label class="f">Nome no roteiro<input name="sname" required maxlength="80" value="${esc(draft.name || '')}" placeholder="Preenchido ao escolher o local; pode mudar"></label>
-  <div class="g2"><label class="f">Dia<select name="day">${days().map((x, i) => `<option value="${esc(x.id)}" ${x.id === draft.day ? 'selected' : ''}>Dia ${i + 1} · ${esc(fmtDay(x.date, { day: 'numeric', month: 'short' }))}</option>`).join('')}</select></label><label class="f">Horário<input type="time" name="time" value="${esc(draft.time || '')}"></label></div>
+  ${(() => { const l = stopsOf(draft.day), idx = l.findIndex(x => x.id === draft.id), tot = idx >= 0 ? l.length : l.length + 1, cur = draft._pos || (idx >= 0 ? idx + 1 : tot);
+    return `<div class="g3"><label class="f">Dia<select name="day">${days().map((x, i) => `<option value="${esc(x.id)}" ${x.id === draft.day ? 'selected' : ''}>Dia ${i + 1}</option>`).join('')}</select></label><label class="f">Ordem<select name="pos">${Array.from({ length: tot }, (_, k) => `<option value="${k + 1}" ${k + 1 === cur ? 'selected' : ''}>${k + 1}º ponto</option>`).join('')}</select></label><label class="f">Horário<input type="time" name="time" value="${esc(draft.time || '')}"></label></div>`; })()}
   <label class="f">Tipo<select name="cat">${Object.entries(CATS).map(([k, v]) => `<option value="${k}" ${k === (draft.cat || 'turismo') ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
   <label class="f">Anotações<textarea name="note" maxlength="500" placeholder="Ingresso, horário de funcionamento, dica…">${esc(draft.note || '')}</textarea></label>
   <div class="btns fill">${isNew ? '' : `<button type="button" class="btn line" data-act="delstop" data-id="${esc(draft.id)}">${ico('trash', 'sm')}Excluir</button>`}<button class="btn pri">Salvar</button></div></form>`);
   if (isNew && !hasLL(draft)) setTimeout(() => $('#locq')?.focus(), 80);
 }
-function readStop() { const f = $('#fStop'); if (!f) return; draft.name = f.sname.value.trim(); draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
+function readStop() { const f = $('#fStop'); if (!f) return; draft.name = f.sname.value.trim(); draft._pos = +f.pos.value || 0; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
 function newStop(day, extra = {}) { const l = stopsOf(day); return { id: uid(), day, order: l.length ? Math.max(...l.map(s => s.order || 0)) + 1 : 0, name: '', cat: 'turismo', time: '', note: '', ...extra }; }
+let draftStay = null;
+function editStay(h) {
+  draftStay = { ...h }; const isNew = !stays().some(x => x.id === h.id);
+  modal(`<h2>${isNew ? 'Hospedagem' : 'Editar hospedagem'}</h2><form id="fStay"><input type="hidden" name="xid" value="${esc(draftStay.id)}">
+  <div class="f">Onde vocês vão ficar?<div class="acw">${ico('search', 'sm')}<input class="acq" data-k="stay" type="search" autocomplete="off" enterkeyhint="search" placeholder="Hotel, pousada ou endereço do Airbnb"></div><div class="ac" hidden></div></div>
+  <div class="locrow"><span style="color:${hasLL(draftStay) ? 'var(--ok)' : 'var(--mut)'}">${ico(hasLL(draftStay) ? 'check' : 'home')}</span><span class="tx"><b>${hasLL(draftStay) ? 'Local encontrado' : 'Busque acima'}</b><span class="mut">${hasLL(draftStay) ? esc(draftStay.addr || `${draftStay.lat.toFixed(5)}, ${draftStay.lng.toFixed(5)}`) : 'Ex.: Rua Barata Ribeiro 200, Copacabana'}</span></span></div>
+  <label class="f">Nome<input name="hname" maxlength="60" required value="${esc(draftStay.name || '')}" placeholder="Ex.: Hotel em Copacabana"></label>
+  <div class="g2"><label class="f">De (opcional)<input type="date" name="from" value="${esc(draftStay.from || '')}"></label><label class="f">Até (opcional)<input type="date" name="to" value="${esc(draftStay.to || '')}"></label></div>
+  <p class="tiny mut" style="margin:-4px 0 14px">Sem datas, vale para a viagem toda. Vai trocar de hotel no meio? Adicione outra hospedagem com as datas.</p>
+  <div class="btns fill">${isNew ? '' : `<button type="button" class="btn line" data-act="delstay" data-id="${esc(draftStay.id)}">${ico('trash', 'sm')}Excluir</button>`}<button class="btn pri">Salvar</button></div></form>`);
+  if (isNew && !hasLL(draftStay)) setTimeout(() => $('#fStay .acq')?.focus(), 80);
+}
+function readStayKeep() { const f = $('#fStay'); if (!f) return; const nm = f.hname.value.trim(); if (nm) draftStay.name = nm; draftStay.from = f.from.value; draftStay.to = f.to.value; }
+function staysList() {
+  modal(`<h2>Hospedagem</h2>${stays().length ? `<div class="list" style="margin-bottom:14px">${stays().map(h => `<button class="li" data-act="editstay" data-id="${esc(h.id)}"><span class="lic">${ico('home')}</span><span><b>${esc(h.name)}</b><small>${h.from || h.to ? `${h.from ? fmtDay(h.from, { day: 'numeric', month: 'short' }) : 'início'} a ${h.to ? fmtDay(h.to, { day: 'numeric', month: 'short' }) : 'fim'}` : 'Todos os dias'}</small></span>${ico('chev', 'chev')}</button>`).join('')}</div>` : '<p class="mut">Nenhuma hospedagem ainda.</p>'}
+  <div class="btns fill"><button class="btn pri" data-act="addstay">${ico('plus')}Adicionar hospedagem</button></div>`);
+}
+function openStay(id) { closePlaceSilent(); U.sel = null; U.stay = id; render(); if (U.snap !== 'half') setSnap('half'); const h = stays().find(x => x.id === id); if (h) flyTo(h.lng, h.lat, 14); }
 function editExp(x) {
   const p = people(), isNew = !D.exps.some(y => y.id === x.id);
   modal(`<h2>${isNew ? 'Novo gasto' : 'Editar gasto'}</h2><form id="fExp"><input type="hidden" name="xid" value="${esc(x.id)}">
@@ -501,7 +574,7 @@ const b64u = bytes => { let s = ''; bytes.forEach(b => s += String.fromCharCode(
 const unb64u = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; const bin = atob(s); return Uint8Array.from(bin, c => c.charCodeAt(0)); };
 async function packTrip(withExp) {
   const o = { v: 2, t: D.trip, d: D.days, s: D.stops.map(({ id, day, order, name, cat, time, note, lat, lng, addr, u }) => ({ id, day, order, name, cat, time, note, lat, lng, addr, u })), x: D.del };
-  if (withExp) o.e = D.exps;
+  o.h = stays(); if (withExp) o.e = D.exps;
   const json = JSON.stringify(o);
   try { const buf = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer(); return 'z' + b64u(new Uint8Array(buf)); }
   catch (e) { return 'j' + b64u(new TextEncoder().encode(json)); }
@@ -520,6 +593,7 @@ function sanitize(o) {
     days: (o.d || o.days || []).filter(d => d && d.id).map(d => ({ id: str(d.id, 40), date: pdate(d.date) ? d.date : '', title: str(d.title, 50), mode: d.mode === 'foot' ? 'foot' : d.mode === 'car' ? 'car' : undefined, u: num(d.u) })),
     stops: (o.s || o.stops || []).filter(s => s && s.id).map(cleanStop).map(s => { if (!(hasLL(s))) { delete s.lat; delete s.lng; } return s; }),
     exps: (o.e || o.exps) ? (o.e || o.exps).filter(x => x && x.id).map(x => ({ id: str(x.id, 40), desc: str(x.desc, 60), amount: Math.round(num(x.amount) * 100) / 100, cat: ECATS[x.cat] ? x.cat : 'outro', payer: x.payer === 1 ? 1 : 0, split: ['p0', 'p1'].includes(x.split) ? x.split : 'both', day: str(x.day, 40), at: num(x.at), u: num(x.u) })) : null,
+    stays: (o.h || o.stays || []).filter(h => h && h.id && Number.isFinite(+h.lat) && Number.isFinite(+h.lng) && h.lat !== null).map(h => ({ id: str(h.id, 40), name: str(h.name, 60) || 'Hospedagem', lat: +h.lat, lng: +h.lng, addr: str(h.addr, 160), from: pdate(h.from) ? h.from : '', to: pdate(h.to) ? h.to : '', u: num(h.u) })),
     del: Object.fromEntries(Object.entries(o.x || o.del || {}).slice(0, 2000).map(([k, v]) => [str(k, 40), num(v)]))
   };
 }
@@ -527,7 +601,7 @@ function mergeIn(o, replace) {
   if (replace || !D.created) { const keepDone = D.done, st = D.style; D = blank(); D.done = replace ? {} : keepDone; D.style = st; }
   const del = { ...D.del }; for (const k in o.del) del[k] = Math.max(del[k] || 0, o.del[k]);
   const mg = (a, b) => { const m = new Map(a.map(x => [x.id, x])); for (const x of b) { const y = m.get(x.id); if (!y || (x.u || 0) >= (y.u || 0)) m.set(x.id, x); } return [...m.values()].filter(x => !(del[x.id] > (x.u || 0))); };
-  D.days = mg(D.days, o.days); D.stops = mg(D.stops, o.stops); if (o.exps) D.exps = mg(D.exps, o.exps);
+  D.days = mg(D.days, o.days); D.stops = mg(D.stops, o.stops); D.stays = mg(stays(), o.stays || []); if (o.exps) D.exps = mg(D.exps, o.exps);
   if (!D.created || (o.trip.u || 0) >= (D.trip.u || 0)) D.trip = o.trip;
   D.del = del; D.created = true; U.view = null; U.fitted = ''; commit(); setSnap('half');
 }
@@ -599,24 +673,33 @@ function loadExample() {
   D.trip = touch({ name: 'Rio + Arraial (exemplo)', people: ['Eu', 'Acompanhante'], budget: 2500, mode: 'car' });
   EX.forEach((d, i) => { const id = 'd' + (i + 1); D.days.push(touch({ id, date: ymd(new Date(2027, 0, 9 + i)), title: d[0] }));
     d[1].forEach(([name, lat, lng, time, cat, note], j) => D.stops.push(touch({ id: uid(), day: id, order: j, name, lat, lng, time, cat, note }))); });
+  D.stays.push(touch({ id: uid(), name: 'Hotel em Copacabana', lat: -22.9672, lng: -43.1789, addr: 'Av. Atlântica · Copacabana · Rio de Janeiro', from: ymd(new Date(2027, 0, 9)), to: ymd(new Date(2027, 0, 10)) }), touch({ id: uid(), name: 'Pousada na Praia dos Anjos', lat: -22.9727, lng: -42.0233, addr: 'Praia dos Anjos · Arraial do Cabo', from: ymd(new Date(2027, 0, 11)), to: '' }));
   [['Ingressos do AquaRio', 'ingresso', 300, 0, 'd1'], ['Almoço na Colombo', 'comida', 140, 1, 'd1'], ['Trem do Corcovado', 'ingresso', 180, 0, 'd2'], ['Ônibus para Arraial', 'transp', 190, 0, 'd3'], ['Hospedagem (3 noites)', 'hotel', 960, 1, '']].forEach(([desc, cat, amount, payer, day], k) => D.exps.push(touch({ id: uid(), desc, cat, amount, payer, split: 'both', day, at: Date.now() + k })));
   U.view = null; U.fitted = ''; commit(); setSnap('half'); toast('Exemplo carregado. Edite à vontade.');
 }
 
 /* ================= eventos ================= */
 document.addEventListener('click', async e => {
+  if (e.target.closest('[data-at=home]')) { D.at = { k: 'home', t: Date.now() }; save(); setTimeout(render, 400); }
   const b = e.target.closest('[data-act]'); if (!b) return;
   const a = b.dataset.act, id = b.dataset.id;
   switch (a) {
-    case 'tab': U.tab = b.dataset.tab; U.sel = null; closePlaceSilent(); showResults(null); render(); setSnap(U.tab === 'gastos' || U.tab === 'mais' ? 'full' : U.tab === 'roteiro' ? 'half' : (U.snap === 'full' ? 'half' : U.snap)); $('#sbody').scrollTop = 0; break;
-    case 'view': U.view = id; U.sel = null; closePlaceSilent(); if (U.tab !== 'hoje' && U.tab !== 'roteiro') U.tab = 'hoje'; render(); if (U.snap === 'full') setSnap('half'); break;
+    case 'tab': U.tab = b.dataset.tab; U.sel = null; U.stay = null; closePlaceSilent(); showResults(null); render(); setSnap(U.tab === 'gastos' || U.tab === 'mais' ? 'full' : U.tab === 'roteiro' ? 'half' : (U.snap === 'full' ? 'half' : U.snap)); $('#sbody').scrollTop = 0; break;
+    case 'view': U.view = id; U.sel = null; U.stay = null; closePlaceSilent(); if (U.tab !== 'hoje' && U.tab !== 'roteiro') U.tab = 'hoje'; render(); if (U.snap === 'full') setSnap('half'); break;
     case 'res': pickResult($('#results')._list[+b.dataset.i]); break;
     case 'stop': openStop(id); break;
     case 'back': U.sel = null; drawMarkers(); renderSheet(); break;
+    case 'stay': openStay(id); break;
+    case 'closestay': U.stay = null; renderSheet(); break;
+    case 'addstay': editStay({ id: uid(), name: '', from: '', to: '' }); break;
+    case 'editstay': { const h = stays().find(x => x.id === id); if (h) editStay(h); break; }
+    case 'delstay': ask('Excluir esta hospedagem?', null, 'Excluir', () => { remove('stays', id); U.stay = null; commit(); }); break;
+    case 'stays': staysList(); break;
+    case 'athome': D.at = { k: 'home', t: Date.now() }; commit(); toast('Certo! O próximo trajeto sai da hospedagem.'); break;
     case 'closeplace': closePlace(); break;
     case 'example': loadExample(); break;
-    case 'toggle': if (D.done[id]) delete D.done[id]; else D.done[id] = Date.now(); commit(); break;
-    case 'done': D.done[id] = Date.now(); commit(); toast('Boa! Próxima parada na tela.'); break;
+    case 'toggle': if (D.done[id]) delete D.done[id]; else { D.done[id] = Date.now(); D.at = null; } commit(); break;
+    case 'done': D.done[id] = Date.now(); D.at = null; commit(); toast('Boa! Próxima parada na tela.'); break;
     case 'edit': { const s = D.stops.find(x => x.id === id); if (s) editStop(s); break; }
     case 'addstop': editStop(newStop(id || curDay())); break;
     case 'addplace': { const p = U.place; const s = newStop(curDay(), { name: p.name, lat: +p.lat.toFixed(6), lng: +p.lng.toFixed(6), cat: p.cat || 'outro', addr: p.sub || '' });
@@ -625,7 +708,7 @@ document.addEventListener('click', async e => {
       l.forEach((x, k) => x.order = k); [l[i].order, l[j].order] = [j, i]; touch(l[i]); touch(l[j]); commit(); break; }
     case 'mode': { const d = dayOf(id); if (d) { d.mode = b.dataset.m; touch(d); commit(); } break; }
     case 'pick': startPick(); break;
-    case 'acpick': { const l = $('#ac')?._list; if (l && l[+b.dataset.i]) acPick(l[+b.dataset.i]); break; }
+    case 'acpick': { const l = b.closest('.ac')?._list; if (l && l[+b.dataset.i]) pickAny(b.dataset.k || 'stop', l[+b.dataset.i]); break; }
     case 'pickcancel': endPick(); editStop(draft); break;
     case 'pickok': { const r = map.getContainer().getBoundingClientRect(), pin = $('#pickpin').getBoundingClientRect(); const c = map.unproject([pin.left + pin.width / 2 - r.left, pin.bottom - r.top]);
       draft.lat = +c.lat.toFixed(6); draft.lng = +c.lng.toFixed(6); draft.addr = ''; endPick(); editStop(draft);
@@ -658,23 +741,29 @@ document.addEventListener('click', async e => {
     case 'mclose': mclose(); break;
   }
 });
-function readStopKeep() { const f = $('#fStop'); if (!f) return; const nm = f.sname.value.trim(); if (nm) draft.name = nm; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
-function openStop(id) { const s = D.stops.find(x => x.id === id); if (!s) return; closePlaceSilent(); U.sel = id; if (U.view !== 'all' && s.day !== curDay()) U.view = s.day; render(); if (U.snap === 'full') setSnap('half'); else if (U.snap === 'peek') setSnap('half'); if (hasLL(s)) flyTo(s.lng, s.lat, 14); }
+function readStopKeep() { const f = $('#fStop'); if (!f) return; const nm = f.sname.value.trim(); if (nm) draft.name = nm; draft._pos = +f.pos.value || 0; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
+function openStop(id) { const s = D.stops.find(x => x.id === id); if (!s) return; closePlaceSilent(); U.stay = null; U.sel = id; if (U.view !== 'all' && s.day !== curDay()) U.view = s.day; render(); if (U.snap === 'full') setSnap('half'); else if (U.snap === 'peek') setSnap('half'); if (hasLL(s)) flyTo(s.lng, s.lat, 14); }
 document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target, fid = f.getAttribute('id');
   if (fid === 'fNew') { const n = Math.max(1, Math.min(30, +f.n.value || 1)), s0 = pdate(f.start.value) || new Date(); const st = D.style; D = blank(); D.style = st; D.created = true;
     D.trip = touch({ name: f.tname.value.trim() || 'Minha viagem', people: [f.p0.value.trim() || 'Eu', f.p1.value.trim() || 'Acompanhante'], budget: 0, mode: 'car' });
     for (let i = 0; i < n; i++) { const d = new Date(s0); d.setDate(d.getDate() + i); D.days.push(touch({ id: 'd' + uid() + i, date: ymd(d), title: '' })); }
+    if (U.newStay) { const x = U.newStay; D.stays.push(touch({ id: uid(), name: x.name, lat: +x.lat.toFixed(6), lng: +x.lng.toFixed(6), addr: x.sub || '', from: '', to: '' })); U.newStay = null; }
     U.view = null; commit(); setSnap('half'); toast('Viagem criada! Busque um lugar para começar.'); return; }
   if (fid === 'fStop') { readStop(); if (!draft.name) { toast('Dê um nome ao ponto'); return; }
-    const old = D.stops.find(x => x.id === draft.id); if (old && old.day !== draft.day) { const l = stopsOf(draft.day); draft.order = l.length ? Math.max(...l.map(s => s.order || 0)) + 1 : 0; }
-    const s = { ...draft }; delete s._auto; if (!hasLL(s)) { delete s.lat; delete s.lng; } upsert('stops', s); mclose(); commit(); toast(hasLL(s) ? 'Ponto salvo' : 'Ponto salvo. Falta escolher o local no mapa.'); return; }
+    const s = { ...draft }, pos = s._pos; delete s._auto; delete s._pos; if (!hasLL(s)) { delete s.lat; delete s.lng; }
+    const others = stopsOf(s.day).filter(x => x.id !== s.id), at = Math.max(1, Math.min(others.length + 1, pos || others.length + 1));
+    others.splice(at - 1, 0, s); others.forEach((x, k) => { if (x === s) s.order = k; else if (x.order !== k) { x.order = k; touch(x); } });
+    upsert('stops', s); mclose(); commit(); toast(hasLL(s) ? 'Ponto salvo' : 'Ponto salvo. Falta escolher o local no mapa.'); return; }
   if (fid === 'fExp') { const amount = money(f.amount.value); if (!(amount > 0)) { toast('Informe um valor'); return; } const old = D.exps.find(y => y.id === f.xid.value);
     upsert('exps', { id: f.xid.value, desc: f.desc.value.trim(), amount, cat: f.cat.value, payer: +f.payer.value, split: f.split.value, day: f.day.value, at: old?.at || Date.now() }); mclose(); commit(); toast('Gasto salvo'); return; }
+  if (fid === 'fStay') { readStayKeep(); if (!hasLL(draftStay)) { toast('Busque o endereço da hospedagem'); return; } if (!draftStay.name) { toast('Dê um nome'); return; }
+    const h = { ...draftStay }; delete h._auto; upsert('stays', h); mclose(); commit(); toast('Hospedagem salva: aparece em todos os dias'); return; }
   if (fid === 'fDay') { const d = dayOf(f.xid.value); if (d) { d.title = f.title.value.trim(); d.date = f.date.value; touch(d); } mclose(); commit(); return; }
   if (fid === 'fTrip') { D.trip = touch({ ...D.trip, name: f.tname.value.trim() || D.trip.name, people: [f.p0.value.trim() || 'Eu', f.p1.value.trim() || 'Acompanhante'], budget: money(f.budget.value) }); mclose(); commit(); return; }
 });
 document.addEventListener('change', async e => {
+  if (e.target.name === 'day' && e.target.closest('#fStop')) { readStopKeep(); draft._pos = 0; editStop(draft); return; }
   if (e.target.id !== 'importFile' || !e.target.files[0]) return;
   try { const o = sanitize(JSON.parse(await e.target.files[0].text())); U.incoming = o;
     modal(`<h2>Restaurar cópia</h2><p class="mut" style="margin:-6px 0 14px">${esc(o.trip.name)} · ${o.days.length} dias · ${o.stops.length} pontos</p><div class="btns fill">${D.created ? '<button class="btn line" data-act="impmerge">Juntar</button>' : ''}<button class="btn pri" data-act="impreplace">Restaurar</button></div>`);

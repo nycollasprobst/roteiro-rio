@@ -227,3 +227,17 @@ h1,h2,h3,.num{font-family:var(--head);margin:0;letter-spacing:-.01em;line-height
 .acw input::-webkit-search-cancel-button{-webkit-appearance:none}
 .ac{margin-top:6px;border:1px solid var(--line);border-radius:14px;overflow:hidden;font-weight:400}
 .ac .res{padding:10px 12px}
+
+/* hospedagem */
+.homebar{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:10px 12px;border-radius:16px;background:#0f1720;color:#fff;margin:0 0 12px;min-height:56px}
+.homebar .hi{width:34px;height:34px;border-radius:10px;background:rgba(255,255,255,.14);display:grid;place-items:center;flex:none}
+.homebar .ht{flex:1;min-width:0;display:flex;flex-direction:column}
+.homebar .ht small{font-size:12px;opacity:.75}.homebar .ht b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.homebar .hgo{display:inline-flex;align-items:center;gap:5px;background:#fff;color:#0f1720;font-weight:700;font-size:13px;border-radius:10px;padding:7px 11px}
+.homebar.ghost{background:var(--surface);color:var(--ink)}.homebar.ghost .hi{background:var(--bg);color:var(--ink-2)}.homebar.ghost .ht small{color:var(--mut);opacity:1}
+.hdot{box-shadow:none!important;background:#0f1720!important;color:#fff!important}
+.hrow .tb small{color:var(--mut)}
+.homepin{width:36px;height:36px;border-radius:12px;background:#0f1720;color:#fff;border:3px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.3);display:grid;place-items:center;cursor:pointer}
+.stack8{display:grid;gap:8px}
+.g3{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1fr) minmax(0,1.1fr);gap:0 8px}
+.btns.alt>.btn{flex:1 1 auto;padding:0 12px;gap:6px}
