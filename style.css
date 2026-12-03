@@ -257,3 +257,4 @@ h1,h2,h3,.num{font-family:var(--head);margin:0;letter-spacing:-.01em;line-height
 .layerrow{flex-basis:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:12px 0 2px 52px}
 .layerrow .layer span{width:100%;max-width:84px;height:56px}
 .btn.uber{background:#000;color:#fff}
+.btn.b99{background:#ffdd00;color:#111;font-weight:800;min-width:64px}

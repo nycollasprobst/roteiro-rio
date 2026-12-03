@@ -112,7 +112,7 @@ function routeButtons(s, n, c) {
   return `<a class="btn pri" style="width:100%;background:${c}" href="${p.url}" target="_blank" rel="noopener">${ico(p.icon === 'home' ? 'home' : 'nav')}${esc(p.main)}</a>
   <p class="tiny mut" style="margin:6px 0 10px;text-align:center">${esc(p.sub)}</p>
   <div class="btns alt" style="margin-bottom:8px">${rest.map(o => `<a class="btn line sm" href="${o.url}" target="_blank" rel="noopener">${ico(o.icon, 'sm')}${esc(o.alt)}</a>`).join('')}</div>
-  <div class="btns alt" style="margin-bottom:10px">${uberBtn(s, `Uber até o ponto ${n}`)}<a class="btn line sm" href="${wazeTo(s)}" target="_blank" rel="noopener">Waze</a></div>`;
+  <div class="btns alt" style="margin-bottom:10px">${uberBtn(s, `Uber até o ponto ${n}`)}${btn99(s)}<a class="btn line sm" href="${wazeTo(s)}" target="_blank" rel="noopener">Waze</a></div>`;
 }
 // trecho até a hospedagem (marca que você foi para lá)
 function homeLink(from, day, label) { const h = stayFor(day); if (!h || !from || !hasLL(from)) return '';
@@ -124,6 +124,8 @@ function legLink(s, j, legs, cls = 'legl') {
 const wazeTo = s => `https://waze.com/ul?ll=${ll(s)}&navigate=yes`;
 // abre o app do Uber (ou o site, se não tiver o app) com partida na sua localização e destino no ponto
 const uberTo = s => `https://m.uber.com/ul/?action=setPickup&pickup=my_location&dropoff[latitude]=${s.lat}&dropoff[longitude]=${s.lng}&dropoff[nickname]=${encodeURIComponent(String(s.name || 'Destino').slice(0, 60))}${s.addr ? `&dropoff[formatted_address]=${encodeURIComponent(String(s.addr).slice(0, 140))}` : ''}`;
+// 99: não existe link público que já preencha o destino, então o app copia o destino e abre a 99 para você colar
+const btn99 = (s, home) => `<button class="btn b99 sm" data-act="ride99" data-name="${esc(s.name || '')}" data-addr="${esc(s.addr || '')}" data-lat="${s.lat}" data-lng="${s.lng}"${home ? ' data-home="1"' : ''}>99</button>`;
 const uberBtn = (s, label = 'Uber até aqui') => `<a class="btn uber sm" href="${uberTo(s)}" target="_blank" rel="noopener">${ico('car', 'sm')}${esc(label)}</a>`;
 const gmDay = (list, fromHere) => { const p = list.filter(hasLL); if (!p.length) return null; const mode = MODE_GM[modeOf(p[0].day)] || 'driving';
   if (mode === 'transit') return gmTo(p[0]);
@@ -498,7 +500,7 @@ function renderStayCard(id) {
   ${h.addr ? `<p class="tiny mut" style="margin:-6px 0 14px">${esc(h.addr)}</p>` : ''}
   <div class="eyebrow" style="margin:0 0 8px">Ir para a hospedagem</div>
   <a class="btn pri" style="width:100%;margin-bottom:8px;background:#0f1720" href="${gmTo(h, day)}" data-at="home" target="_blank" rel="noopener">${ico('home')}De onde estou até a hospedagem</a>
-  <div class="btns fill" style="margin-bottom:12px">${last ? `<a class="btn line sm" href="${gmLeg(last, h, day)}" data-at="home" target="_blank" rel="noopener">${ico('nav', 'sm')}Do ponto ${ln}</a>` : ''}<a class="btn uber sm" href="${uberTo(h)}" data-at="home" target="_blank" rel="noopener">${ico('car', 'sm')}Uber</a><a class="btn line sm" href="${wazeTo(h)}" data-at="home" target="_blank" rel="noopener">Waze</a></div>
+  <div class="btns fill" style="margin-bottom:12px">${last ? `<a class="btn line sm" href="${gmLeg(last, h, day)}" data-at="home" target="_blank" rel="noopener">${ico('nav', 'sm')}Do ponto ${ln}</a>` : ''}<a class="btn uber sm" href="${uberTo(h)}" data-at="home" target="_blank" rel="noopener">${ico('car', 'sm')}Uber</a>${btn99(h, true)}<a class="btn line sm" href="${wazeTo(h)}" data-at="home" target="_blank" rel="noopener">Waze</a></div>
   ${atHome(day) ? `<div class="banner">${ico('info', 'sm')}<span>Marcado que vocês foram para a hospedagem: o próximo trajeto já sai daqui.</span></div>` : ''}
   <div class="btns fill"><button class="btn tonal sm" data-act="athome">${ico('check', 'sm')}Estou na hospedagem</button><button class="btn line sm" data-act="editstay" data-id="${esc(h.id)}">${ico('edit', 'sm')}Editar</button></div>`;
 }
@@ -506,7 +508,7 @@ function renderPlaceCard() {
   const p = U.place, ds = days(), cd = curDay();
   return `<div class="shead"><button class="btn line ic sm" data-act="closeplace" aria-label="Fechar">${ico('x', 'sm')}</button><div style="flex:1"><div class="eyebrow">${esc(p.kind || CATS[p.cat]?.[0] || 'Lugar')}</div><h2>${esc(p.name)}</h2></div></div>
   ${p.sub ? `<p class="tiny mut" style="margin:-6px 0 14px">${esc(p.sub)}</p>` : ''}
-  ${D.created && ds.length ? `<div class="btns fill" style="margin-bottom:10px"><button class="btn pri" data-act="addplace">${ico('plus')}Adicionar ao Dia ${dayIdx(cd) + 1}</button></div><div class="btns fill"><button class="btn line sm" data-act="addplace" data-other="1">Escolher outro dia</button><a class="btn line sm" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener">Ver no Google Maps</a></div><div class="btns fill" style="margin-top:8px">${uberBtn({ ...p, addr: p.sub }, 'Uber até aqui')}</div>` : `<div class="btns fill"><a class="btn line" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener">Ver no Google Maps</a></div>`}`;
+  ${D.created && ds.length ? `<div class="btns fill" style="margin-bottom:10px"><button class="btn pri" data-act="addplace">${ico('plus')}Adicionar ao Dia ${dayIdx(cd) + 1}</button></div><div class="btns fill"><button class="btn line sm" data-act="addplace" data-other="1">Escolher outro dia</button><a class="btn line sm" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener">Ver no Google Maps</a></div><div class="btns fill" style="margin-top:8px">${uberBtn({ ...p, addr: p.sub }, 'Uber até aqui')}${btn99({ ...p, addr: p.sub })}</div>` : `<div class="btns fill"><a class="btn line" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener">Ver no Google Maps</a></div>`}`;
 }
 function renderTab() { return { hoje: renderHoje, roteiro: renderRoteiro, gastos: renderGastos, mais: renderMais }[U.tab](); }
 function renderSheet() {
@@ -784,6 +786,15 @@ document.addEventListener('click', async e => {
     case 'offline': saveOffline(); break;
     case 'export': { const blob = new Blob([JSON.stringify({ ...D, done: undefined }, null, 1)], { type: 'application/json' }); const aEl = document.createElement('a'); aEl.href = URL.createObjectURL(blob); aEl.download = `roteiro-${ymd(new Date())}.json`; document.body.appendChild(aEl); aEl.click(); aEl.remove(); setTimeout(() => URL.revokeObjectURL(aEl.href), 4000); break; }
     case 'wipe': ask('Apagar a viagem deste aparelho?', 'Dias, pontos e gastos serão removidos daqui. Se quiser, baixe uma cópia antes.', 'Apagar', () => { const st = D.style; D = blank(); D.style = st; U.view = null; U.sel = null; U.fitted = ''; U.tab = 'hoje'; commit(); }); break;
+    case 'ride99': {
+      const name = b.dataset.name || ''; let addr = (b.dataset.addr || '').replace(/ · /g, ', ');
+      if (!addr && b.dataset.lat) { const r = await Promise.race([reverse(+b.dataset.lat, +b.dataset.lng), new Promise(ok => setTimeout(() => ok({}), 2500))]); if (r.sub && !/^-?\d/.test(r.sub)) addr = r.sub.replace(/ · /g, ', '); }
+      const dest = addr && !addr.toLowerCase().includes(name.toLowerCase()) ? `${name}, ${addr}` : (addr || name + ', Rio de Janeiro');
+      try { await navigator.clipboard.writeText(dest); toast('Destino copiado! Na 99, cole em “Para onde vamos?”'); } catch (err) { toast('Na 99, digite: ' + dest); }
+      if (b.dataset.home) { D.at = { k: 'home', t: Date.now() }; save(); }
+      const isAndroid = /android/i.test(navigator.userAgent);
+      setTimeout(() => { location.href = isAndroid ? `intent://#Intent;scheme=taxis99;package=com.taxis99;S.browser_fallback_url=${encodeURIComponent('https://play.google.com/store/apps/details?id=com.taxis99')};end` : 'https://apps.apple.com/br/app/id553663691'; }, 900);
+      break; }
     case 'confirm': { const cb = confirmCb; confirmCb = null; mclose(); if (cb) cb(); break; }
     case 'mclose': mclose(); break;
   }
