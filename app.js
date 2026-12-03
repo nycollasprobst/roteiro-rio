@@ -78,17 +78,28 @@ function legsOf(id) {
   const out = {}; // stopId -> [sec, meters, real]
   for (let i = 1; i < p.length; i++) {
     if (r && r.legs[i - 1]) out[p[i].id] = [r.legs[i - 1][0], r.legs[i - 1][1], true];
-    else { const km = hav(p[i - 1], p[i]) * 1.3; out[p[i].id] = [km / (modeOf(id) === 'foot' ? 4.5 : 30) * 3600, km * 1000, false]; }
+    else { const km = hav(p[i - 1], p[i]) * 1.3; out[p[i].id] = [km / (modeOf(id) === 'foot' ? 4.5 : modeOf(id) === 'transit' ? 18 : 30) * 3600, km * 1000, false]; }
   }
   return out;
 }
-const legTxt = (l, id) => l ? `${ico(modeOf(id) === 'foot' ? 'walk' : 'car', 'sm')}${l[2] ? '' : '≈ '}${fmtMin(l[0])} · ${fmtKm(l[1] / 1000)}` : '';
+const MODE_ICO = { car: 'car', foot: 'walk', transit: 'bus' }, MODE_GM = { car: 'driving', foot: 'walking', transit: 'transit' };
+const legTxt = (l, id) => !l ? '' : modeOf(id) === 'transit' ? `${ico('bus', 'sm')}≈ ${fmtKm(l[1] / 1000)}` : `${ico(MODE_ICO[modeOf(id)] || 'car', 'sm')}${l[2] ? '' : '≈ '}${fmtMin(l[0])} · ${fmtKm(l[1] / 1000)}`;
 
 /* ================= links de navegação ================= */
 const ll = s => s.lat + ',' + s.lng;
-const gmTo = s => `https://www.google.com/maps/dir/?api=1&destination=${ll(s)}&travelmode=${modeOf(s.day) === 'foot' ? 'walking' : 'driving'}`;
+const gmTo = s => `https://www.google.com/maps/dir/?api=1&destination=${ll(s)}&travelmode=${MODE_GM[modeOf(s.day)] || 'driving'}`;
+const gmLeg = (a, b) => `https://www.google.com/maps/dir/?api=1&origin=${ll(a)}&destination=${ll(b)}&travelmode=${MODE_GM[modeOf(b.day)] || 'driving'}`;
+// parada anterior do mesmo dia (com local) — origem do trecho
+const prevOf = s => { const l = stopsOf(s.day), i = l.indexOf(s); for (let k = i - 1; k >= 0; k--) if (hasLL(l[k])) return [l[k], k + 1]; return null; };
+const nextOf = s => { const l = stopsOf(s.day), i = l.indexOf(s); for (let k = i + 1; k < l.length; k++) if (hasLL(l[k])) return [l[k], k + 1]; return null; };
+// botão de trecho "2 → 3" que abre o Google Maps do ponto anterior até este
+function legLink(s, j, legs, cls = 'legl') {
+  const p = prevOf(s); if (!p || !hasLL(s)) return '';
+  return `<a class="${cls}" href="${gmLeg(p[0], s)}" target="_blank" rel="noopener" aria-label="Trajeto do ponto ${p[1]} ao ${j + 1} no Google Maps"><b>${p[1]} → ${j + 1}</b>${legs[s.id] ? `<span>${legTxt(legs[s.id], s.day)}</span>` : ''}<em>${ico('nav', 'sm')}Maps</em></a>`;
+}
 const wazeTo = s => `https://waze.com/ul?ll=${ll(s)}&navigate=yes`;
-const gmDay = (list, fromHere) => { const p = list.filter(hasLL); if (!p.length) return null; const mode = modeOf(p[0].day) === 'foot' ? 'walking' : 'driving';
+const gmDay = (list, fromHere) => { const p = list.filter(hasLL); if (!p.length) return null; const mode = MODE_GM[modeOf(p[0].day)] || 'driving';
+  if (mode === 'transit') return gmTo(p[0]);
   const dest = p[p.length - 1]; let w, o = '';
   if (fromHere || p.length === 1) w = p.slice(0, -1); else { o = '&origin=' + ll(p[0]); w = p.slice(1, -1); }
   w = w.slice(0, 9); return `https://www.google.com/maps/dir/?api=1${o}&destination=${ll(dest)}${w.length ? '&waypoints=' + encodeURIComponent(w.map(ll).join('|')) : ''}&travelmode=${mode}`; };
@@ -297,7 +308,10 @@ function renderHoje() {
     h += `<div class="nextc" style="--c:${c}"><div class="row"><span class="badge">${n}</span><div style="flex:1"><div class="eyebrow">${done ? 'Próxima parada' : 'Primeira parada'}${nx.time ? ' · ' + esc(nx.time) : ''}</div><h3>${esc(nx.name)}</h3>
       <div class="meta"><span>${ico(CATS[nx.cat]?.[1] || 'pin', 'sm')}${esc(CATS[nx.cat]?.[0] || '')}</span>${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : (lg && done ? `<span>${legTxt(lg, id)}</span>` : '')}</div>
       ${nx.note ? `<p class="tiny" style="margin:8px 0 0;color:var(--ink-2)">${esc(nx.note)}</p>` : ''}</div></div>
-      <div class="btns">${hasLL(nx) ? `<a class="btn pri" style="flex:1" href="${gmTo(nx)}" target="_blank" rel="noopener">${ico('nav')}Navegar</a><a class="btn line" href="${wazeTo(nx)}" target="_blank" rel="noopener">Waze</a>` : `<button class="btn pri" style="flex:1" data-act="edit" data-id="${esc(nx.id)}">${ico('pin')}Definir local</button>`}<button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei</button></div>
+      ${(() => { const pv = prevOf(nx);
+        if (!hasLL(nx)) return `<div class="btns fill"><button class="btn pri" data-act="edit" data-id="${esc(nx.id)}">${ico('pin')}Definir local no mapa</button></div>`;
+        return `<div class="btns fill" style="margin-bottom:8px">${pv ? `<a class="btn pri" href="${gmLeg(pv[0], nx)}" target="_blank" rel="noopener">${ico('nav')}Trajeto ${pv[1]} → ${n} no Google Maps</a>` : `<a class="btn pri" href="${gmTo(nx)}" target="_blank" rel="noopener">${ico('nav')}Ir até o ponto ${n} no Google Maps</a>`}</div>
+        <div class="btns fill">${pv ? `<a class="btn line sm" href="${gmTo(nx)}" target="_blank" rel="noopener">${ico('locate', 'sm')}De onde estou</a>` : `<a class="btn line sm" href="${wazeTo(nx)}" target="_blank" rel="noopener">Waze</a>`}<button class="btn tonal sm" data-act="done" data-id="${esc(nx.id)}">${ico('check', 'sm')}Cheguei no ${n}</button></div>`; })()}
       ${after ? `<p class="tiny mut" style="margin:12px 0 0">Depois: <b style="color:var(--ink)">${esc(after.name)}</b>${after.time ? ' às ' + esc(after.time) : ''}${legs[after.id] ? ' · ' + fmtMin(legs[after.id][0]) : ''}</p>` : '<p class="tiny mut" style="margin:12px 0 0">Última parada do dia</p>'}</div>`;
   } else {
     const nd = days()[i + 1];
@@ -305,7 +319,7 @@ function renderHoje() {
   }
   h += `<div class="sec"><h3>Linha do tempo</h3><button class="link" data-act="addstop" data-id="${esc(id)}">${ico('plus', 'sm')}Ponto</button></div><ol class="tl" style="--c:${c}">`;
   list.forEach((s, j) => {
-    if (j && legs[s.id]) h += `<li class="leg"><span></span><i></i><span>${legTxt(legs[s.id], id)}</span></li>`;
+    if (j) { const lk = legLink(s, j, legs); if (lk) h += `<li class="leg"><span></span><i></i>${lk}</li>`; }
     h += `<li class="${isDone(s.id) ? 'done' : ''}${s === nx ? ' now' : ''}"><time>${esc(s.time || '—')}</time><button class="dot" data-act="toggle" data-id="${esc(s.id)}" aria-label="${isDone(s.id) ? 'Desmarcar' : 'Marcar visitado'}: ${esc(s.name)}">${isDone(s.id) ? ico('check', 'sm') : j + 1}</button><button class="tb" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(CATS[s.cat]?.[0] || '')}${hasLL(s) ? '' : ' · <span style="color:var(--acc)">sem local</span>'}</small></button></li>`;
   });
   h += `</ol>`;
@@ -321,8 +335,8 @@ function renderRoteiro() {
     const c = dcol(d.id), list = stopsOf(d.id), legs = legsOf(d.id), m = modeOf(d.id), url = gmDay(list);
     const tot = Object.values(legs).reduce((a, l) => [a[0] + l[0], a[1] + l[1]], [0, 0]);
     return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}${list.length > 1 ? ' · ' + fmtMin(tot[0]) + ' em deslocamento' : ''}</small></div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
-    <ol class="stops">${list.map((s, j) => `${j && legs[s.id] ? `<li class="sleg">${legTxt(legs[s.id], d.id)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(s.time || 'sem horário')} · ${esc(CATS[s.cat]?.[0] || '')}${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small></button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
-    <div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button><span class="seg" role="group" aria-label="Como se deslocar"><button class="${m === 'car' ? 'on' : ''}" data-act="mode" data-id="${esc(d.id)}" data-m="car">${ico('car', 'sm')}Carro</button><button class="${m === 'foot' ? 'on' : ''}" data-act="mode" data-id="${esc(d.id)}" data-m="foot">${ico('walk', 'sm')}A pé</button></span>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
+    <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(s.time || 'sem horário')} · ${esc(CATS[s.cat]?.[0] || '')}${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small></button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
+    <div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button><span class="seg" role="group" aria-label="Como se deslocar"><button class="${m === 'car' ? 'on' : ''}" data-act="mode" data-id="${esc(d.id)}" data-m="car">${ico('car', 'sm')}Carro</button><button class="${m === 'foot' ? 'on' : ''}" data-act="mode" data-id="${esc(d.id)}" data-m="foot">${ico('walk', 'sm')}A pé</button><button class="${m === 'transit' ? 'on' : ''}" data-act="mode" data-id="${esc(d.id)}" data-m="transit">${ico('bus', 'sm')}Ônibus/metrô</button></span>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
   }).join('');
   h += `<div class="btns fill"><button class="btn line" data-act="addday">${ico('plus')}Adicionar dia</button></div>`;
   return h;
@@ -370,8 +384,13 @@ function renderStopCard(id) {
   return `<div class="shead"><button class="btn line ic sm" data-act="back" aria-label="Voltar">${ico('back', 'sm')}</button><div style="flex:1"><div class="eyebrow" style="color:${c}">Dia ${di + 1} · Parada ${n}${s.time ? ' · ' + esc(s.time) : ''}</div><h2>${esc(s.name)}</h2></div></div>
   <div class="meta" style="margin:-6px 0 12px"><span>${ico(CATS[s.cat]?.[1] || 'pin', 'sm')}${esc(CATS[s.cat]?.[0] || '')}</span>${lg ? `<span>${legTxt(lg, s.day)} da parada anterior</span>` : ''}${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : ''}${isDone(s.id) ? `<span style="color:var(--ok)">${ico('check', 'sm')}Visitado</span>` : ''}</div>
   ${s.addr ? `<p class="tiny mut" style="margin:0 0 10px">${esc(s.addr)}</p>` : ''}${s.note ? `<div class="soft tiny" style="margin:0 0 14px;white-space:pre-wrap">${esc(s.note)}</div>` : ''}
-  <div class="btns" style="margin-bottom:10px">${hasLL(s) ? `<a class="btn pri" style="flex:1;background:${c}" href="${gmTo(s)}" target="_blank" rel="noopener">${ico('nav')}Navegar</a><a class="btn line" href="${wazeTo(s)}" target="_blank" rel="noopener">Waze</a>` : `<button class="btn pri" style="flex:1" data-act="edit" data-id="${esc(s.id)}">${ico('pin')}Definir local</button>`}</div>
-  <div class="btns fill"><button class="btn tonal" data-act="toggle" data-id="${esc(s.id)}">${ico('check')}${isDone(s.id) ? 'Desmarcar' : 'Cheguei'}</button><button class="btn line" data-act="edit" data-id="${esc(s.id)}">${ico('edit')}Editar</button></div>`;
+  ${(() => { if (!hasLL(s)) return `<div class="btns fill" style="margin-bottom:10px"><button class="btn pri" data-act="edit" data-id="${esc(s.id)}">${ico('pin')}Definir local no mapa</button></div>`;
+    const pv = prevOf(s), nt = nextOf(s);
+    return `<div class="eyebrow" style="margin:0 0 8px">Como chegar ao ponto ${n}</div>
+    ${pv ? `<a class="btn pri" style="width:100%;background:${c};margin-bottom:8px" href="${gmLeg(pv[0], s)}" target="_blank" rel="noopener">${ico('nav')}Trajeto ${pv[1]} → ${n} no Google Maps</a><p class="tiny mut" style="margin:-2px 0 10px;text-align:center">Saindo de ${esc(pv[0].name)}</p>` : ''}
+    <div class="btns fill" style="margin-bottom:10px"><a class="btn ${pv ? 'line' : 'pri'} sm" ${pv ? '' : `style="background:${c}"`} href="${gmTo(s)}" target="_blank" rel="noopener">${ico('locate', 'sm')}De onde estou</a><a class="btn line sm" href="${wazeTo(s)}" target="_blank" rel="noopener">Waze</a></div>
+    ${nt ? `<a class="legl wide" href="${gmLeg(s, nt[0])}" target="_blank" rel="noopener"><b>Próximo trecho ${n} → ${nt[1]}</b><span>${esc(nt[0].name)}</span><em>${ico('nav', 'sm')}Maps</em></a>` : ''}`; })()}
+  <div class="btns fill"><button class="btn tonal" data-act="toggle" data-id="${esc(s.id)}">${ico('check')}${isDone(s.id) ? 'Desmarcar visita' : 'Já visitei'}</button><button class="btn line" data-act="edit" data-id="${esc(s.id)}">${ico('edit')}Editar</button></div>`;
 }
 function renderPlaceCard() {
   const p = U.place, ds = days(), cd = curDay();
@@ -383,7 +402,8 @@ function renderTab() { return { hoje: renderHoje, roteiro: renderRoteiro, gastos
 function renderSheet() {
   const b = $('#sbody'), st = b.scrollTop;
   b.innerHTML = U.place ? renderPlaceCard() : U.sel ? renderStopCard(U.sel) : renderTab();
-  if (!U.place && !U.sel) b.scrollTop = st;
+  const key = U.place ? 'p' + U.place.lat : U.sel ? 's' + U.sel : 't' + U.tab;
+  b.scrollTop = key === U.lastCard ? st : 0; U.lastCard = key;
 }
 function render() {
   header(); chips(); renderSheet(); drawMarkers(); drawRoutes();
@@ -545,15 +565,15 @@ function locate() {
 }
 
 /* ================= exemplo ================= */
-const EX = [['Rio clássico', [['Cristo Redentor', -22.9519, -43.2105, '08:00', 'turismo', 'Suba cedo pelo trem do Corcovado: menos fila e luz melhor.'], ['Escadaria Selarón', -22.9153, -43.1791, '11:00', 'turismo', ''], ['Confeitaria Colombo', -22.9050, -43.1777, '12:30', 'comida', 'Almoço no Centro.'], ['Bondinho do Pão de Açúcar', -22.9493, -43.1546, '16:00', 'mirante', 'Fique até o pôr do sol.'], ['Praia de Copacabana', -22.9711, -43.1822, '19:30', 'praia', 'Jantar no calçadão.']]],
-  ['Praias e mirantes', [['Pedra do Arpoador', -22.9887, -43.1923, '06:00', 'mirante', 'Nascer do sol.'], ['Praia de Ipanema', -22.9868, -43.2045, '09:00', 'praia', 'Posto 9.'], ['Jardim Botânico', -22.9674, -43.2245, '13:00', 'turismo', ''], ['Mirante Dona Marta', -22.9447, -43.1953, '16:30', 'mirante', ''], ['Arcos da Lapa', -22.9132, -43.1800, '20:00', 'comida', 'Samba à noite.']]],
+const EX = [['Centro e Pão de Açúcar', [['AquaRio', -22.8935, -43.1924, '09:00', 'turismo', 'Aquário marinho na Gamboa. Compre o ingresso antes pelo site.'], ['Real Gabinete Português de Leitura', -22.9057, -43.1820, '11:00', 'turismo', 'Biblioteca histórica; entrada gratuita.'], ['Confeitaria Colombo', -22.9050, -43.1777, '12:30', 'comida', 'Almoço no Centro.'], ['Escadaria Selarón', -22.9153, -43.1791, '14:30', 'turismo', ''], ['Bondinho do Pão de Açúcar', -22.9550, -43.1650, '16:30', 'mirante', 'Fique até o pôr do sol.'], ['Praia de Copacabana', -22.9711, -43.1822, '19:30', 'praia', 'Jantar no calçadão.']]],
+  ['Cristo e Zona Sul', [['Cristo Redentor', -22.9519, -43.2105, '08:00', 'turismo', 'Suba cedo pelo trem do Corcovado: menos fila e luz melhor.'], ['Jardim Botânico', -22.9674, -43.2245, '11:00', 'turismo', ''], ['Praia de Ipanema', -22.9868, -43.2045, '14:00', 'praia', 'Posto 9.'], ['Pedra do Arpoador', -22.9887, -43.1923, '17:30', 'mirante', 'Pôr do sol com aplausos.'], ['Arcos da Lapa', -22.9132, -43.1800, '20:30', 'comida', 'Samba à noite.']]],
   ['Arraial do Cabo', [['Rodoviária Novo Rio', -22.8990, -43.2090, '06:30', 'transp', 'Ônibus para Arraial (cerca de 3h).'], ['Praia do Forno', -22.9692, -42.0108, '10:30', 'praia', 'Trilha curta a partir da Praia dos Anjos.'], ['Prainhas do Pontal do Atalaia', -22.9927, -41.9969, '13:30', 'praia', ''], ['Mirante do Pontal do Atalaia', -22.9940, -41.9925, '16:30', 'mirante', '']]]];
 function loadExample() {
   const st = D.style; D = blank(); D.style = st; D.created = true;
   D.trip = touch({ name: 'Rio + Arraial (exemplo)', people: ['Eu', 'Acompanhante'], budget: 2500, mode: 'car' });
   EX.forEach((d, i) => { const id = 'd' + (i + 1); D.days.push(touch({ id, date: ymd(new Date(2027, 0, 9 + i)), title: d[0] }));
     d[1].forEach(([name, lat, lng, time, cat, note], j) => D.stops.push(touch({ id: uid(), day: id, order: j, name, lat, lng, time, cat, note }))); });
-  [['Ingressos do Cristo', 'ingresso', 180, 0, 'd1'], ['Almoço na Colombo', 'comida', 140, 1, 'd1'], ['Ônibus para Arraial', 'transp', 190, 0, 'd3'], ['Hospedagem (3 noites)', 'hotel', 960, 1, '']].forEach(([desc, cat, amount, payer, day], k) => D.exps.push(touch({ id: uid(), desc, cat, amount, payer, split: 'both', day, at: Date.now() + k })));
+  [['Ingressos do AquaRio', 'ingresso', 300, 0, 'd1'], ['Almoço na Colombo', 'comida', 140, 1, 'd1'], ['Trem do Corcovado', 'ingresso', 180, 0, 'd2'], ['Ônibus para Arraial', 'transp', 190, 0, 'd3'], ['Hospedagem (3 noites)', 'hotel', 960, 1, '']].forEach(([desc, cat, amount, payer, day], k) => D.exps.push(touch({ id: uid(), desc, cat, amount, payer, split: 'both', day, at: Date.now() + k })));
   U.view = null; U.fitted = ''; commit(); setSnap('half'); toast('Exemplo carregado. Edite à vontade.');
 }
 
