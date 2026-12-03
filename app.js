@@ -241,6 +241,7 @@ const nomiMap = j => j.map(x => { const a = x.address || {}; const road = [a.roa
   return { name: x.name || road || x.display_name.split(',')[0], lat: +x.lat, lng: +x.lon, sub: [x.name ? road : '', a.suburb || a.neighbourhood, a.city || a.town || a.village].filter(Boolean).join(' · '), cat: catFromOSM(x.category, x.type), kind: x.name ? catLabelFromOSM(x.category, x.type) : 'Endereço' }; });
 // busca de lugares por nome ou endereço no estado do RJ (Photon + Nominatim como complemento)
 async function search(q, slot = 'top') {
+  const pc = parseCoords(q); if (pc) return [pc];
   if (aborts[slot]) aborts[slot].abort(); const ac = aborts[slot] = new AbortController();
   const c = map ? map.getCenter() : { lat: -22.92, lng: -43.2 };
   let out = [];
@@ -251,8 +252,25 @@ async function search(q, slot = 'top') {
       if (r.ok) for (const x of nomiMap(await r.json())) if (!out.some(o => hav(o, x) < 0.05 && o.name === x.name)) out.push(x); }
     catch (e) { if (e && e.name === 'AbortError') throw e; if (!out.length) throw e; }
   }
-  return out.filter(x => inRJ(x.lat, x.lng)).slice(0, 8);
+  out = out.filter(x => inRJ(x.lat, x.lng));
+  // nada? tenta por partes (lugares que mudaram de nome demoram a ser atualizados no mapa aberto)
+  if (!out.length) {
+    const words = q.split(/\s+/).filter(w => w.length >= 4);
+    const tries = [...new Set([...words.map(w => w.replace(/s$/i, '')), ...words].filter(w => w.length >= 4))].slice(0, 3);
+    for (const t of tries) {
+      try { const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(t)}&limit=5&lat=${c.lat}&lon=${c.lng}&bbox=${RJ_BBOX.join(',')}`, { signal: ac.signal });
+        if (r.ok) for (const x of photonMap(await r.json(), t)) if (inRJ(x.lat, x.lng) && !out.some(o => o.name === x.name)) out.push({ ...x, kind: 'Parecido · ' + x.kind }); }
+      catch (e) { if (e && e.name === 'AbortError') throw e; }
+      if (out.length >= 4) break;
+    }
+  }
+  return out.slice(0, 8);
 }
+// coordenadas coladas ou link longo do Google Maps
+function parseCoords(t) { t = String(t || '');
+  const m = t.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || t.match(/@(-?\d+\.\d+),\s*(-?\d+\.\d+)/) || t.match(/[?&](?:q|query|ll|destination)=(-?\d+\.\d+),\s*(-?\d+\.\d+)/) || t.match(/^\s*(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})\s*$/);
+  if (!m) return null; const lat = +m[1], lng = +m[2]; return inRJ(lat, lng) ? { name: 'Local pelas coordenadas', lat, lng, sub: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, cat: 'outro', kind: 'Coordenadas' } : null; }
+const notFound = q => `<div class="res-empty"><b style="color:var(--ink)">Não achei “${esc(q)}” no mapa.</b><br>Lugares que mudaram de nome há pouco podem não aparecer. Tente:<ul style="margin:6px 0 10px;padding-left:18px"><li>o endereço (ex.: <i>Rua Dois de Dezembro 63</i>)</li><li>o nome antigo do lugar</li><li>colar as coordenadas do Google Maps aqui</li></ul><a class="btn line sm" style="width:100%" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q + ', Rio de Janeiro')}" target="_blank" rel="noopener">${ico('search', 'sm')}Procurar no Google Maps</a><span class="tiny" style="display:block;margin-top:8px">No Google Maps, toque e segure no lugar, copie os números que aparecem (ex.: -22.92997, -43.17658) e cole aqui.</span></div>`;
 async function reverse(lat, lng) {
   try { const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=pt-BR&lat=${lat}&lon=${lng}`); const j = await r.json();
     const a = j.address || {}; const name = j.name || [a.road, a.house_number].filter(Boolean).join(', ') || a.suburb || 'Local marcado';
@@ -263,7 +281,7 @@ function showResults(list, q) {
   const R = $('#results');
   if (!list) { R.hidden = true; return; }
   R.hidden = false;
-  R.innerHTML = list.length ? list.map((x, i) => `<button class="res" data-act="res" data-i="${i}"><span class="ri">${ico(CATS[x.cat][1], 'sm')}</span><span style="flex:1;min-width:0"><b>${esc(x.name)}</b><small>${esc(x.kind)}${x.sub ? ' · ' + esc(x.sub) : ''}</small></span></button>`).join('') : `<div class="res-empty">Nada encontrado para “${esc(q)}” no estado do Rio.</div>`;
+  R.innerHTML = list.length ? list.map((x, i) => `<button class="res" data-act="res" data-i="${i}"><span class="ri">${ico(CATS[x.cat][1], 'sm')}</span><span style="flex:1;min-width:0"><b>${esc(x.name)}</b><small>${esc(x.kind)}${x.sub ? ' · ' + esc(x.sub) : ''}</small></span></button>`).join('') : notFound(q);
   R._list = list;
 }
 $('#q').addEventListener('input', e => { const q = e.target.value.trim(); $('#qx').hidden = !q; clearTimeout(qT);
@@ -276,7 +294,7 @@ document.addEventListener('input', e => {
   acT = setTimeout(async () => {
     A.hidden = false; A.innerHTML = '<div class="res-empty">Buscando…</div>';
     try { const l = await search(q, 'ed'); A._list = l;
-      A.innerHTML = l.length ? l.map((x, i) => `<button type="button" class="res" data-act="acpick" data-k="${k}" data-i="${i}"><span class="ri">${ico(CATS[x.cat][1], 'sm')}</span><span style="flex:1;min-width:0"><b>${esc(x.name)}</b><small>${esc(x.kind)}${x.sub ? ' · ' + esc(x.sub) : ''}</small></span></button>`).join('') : `<div class="res-empty">Nada encontrado. Tente com o bairro ou a cidade, ou marque no mapa.</div>`;
+      A.innerHTML = l.length ? l.map((x, i) => `<button type="button" class="res" data-act="acpick" data-k="${k}" data-i="${i}"><span class="ri">${ico(CATS[x.cat][1], 'sm')}</span><span style="flex:1;min-width:0"><b>${esc(x.name)}</b><small>${esc(x.kind)}${x.sub ? ' · ' + esc(x.sub) : ''}</small></span></button>`).join('') : notFound(q);
     } catch (err) { if (err && err.name !== 'AbortError') A.innerHTML = '<div class="res-empty">Sem internet para buscar. Marque no mapa.</div>'; }
   }, 300);
 });
@@ -291,8 +309,9 @@ function acPick(x) {
   readStopKeep();
   const auto = !draft.name || draft.name === draft._auto;
   Object.assign(draft, { lat: +x.lat.toFixed(6), lng: +x.lng.toFixed(6), addr: x.sub || '', cat: x.cat !== 'outro' ? x.cat : draft.cat });
-  if (auto) { draft.name = x.name; draft._auto = x.name; }
+  if (auto && x.kind !== 'Coordenadas') { draft.name = x.name; draft._auto = x.name; }
   editStop(draft); flyTo(draft.lng, draft.lat, 15);
+  if (x.kind === 'Coordenadas') reverse(x.lat, x.lng).then(r => { if (r.sub && draft.lat === +x.lat.toFixed(6)) { draft.addr = r.sub; if ($('#fStop')) { readStopKeep(); editStop(draft); } } });
 }
 $('#searchForm').addEventListener('submit', e => { e.preventDefault(); const l = $('#results')._list; if (l && l[0]) pickResult(l[0]); });
 $('#qx').addEventListener('click', () => { $('#q').value = ''; $('#qx').hidden = true; showResults(null); });
