@@ -1,0 +1,647 @@
+'use strict';
+(() => {
+/* ================= utilidades ================= */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ico = (n, c = '') => `<svg class="i ${c}"><use href="#i-${n}"/></svg>`;
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const pdate = s => { if (!s || !/^\d{4}-\d\d-\d\d$/.test(s)) return null; const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const TODAY = ymd(new Date());
+const fmtDay = (s, o = { weekday: 'short', day: 'numeric', month: 'short' }) => { const d = pdate(s); return d ? d.toLocaleDateString('pt-BR', o).replace(/\./g, '') : 'sem data'; };
+const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+const brl = v => BRL.format(+v || 0);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const num = v => { const n = +v; return Number.isFinite(n) ? n : 0; };
+const str = (v, max = 300) => String(v ?? '').slice(0, max);
+const hasLL = s => s && Number.isFinite(s.lat) && Number.isFinite(s.lng);
+const hav = (a, b) => { const R = 6371, r = Math.PI / 180, dl = (b.lat - a.lat) * r, dn = (b.lng - a.lng) * r; const h = Math.sin(dl / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dn / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
+const fmtKm = km => km < 1 ? Math.round(km * 1000) + ' m' : (km < 10 ? km.toFixed(1).replace('.', ',') : Math.round(km)) + ' km';
+const fmtMin = s => { const m = Math.round(s / 60); if (m < 60) return m + ' min'; const h = Math.floor(m / 60), r = m % 60; return h + ' h' + (r ? ' ' + r : ''); };
+let toastT = 0;
+const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600); };
+const COLORS = ['#ff5a46', '#0a6cff', '#12a36b', '#8b5cf6', '#f59e0b', '#ec4899', '#0891b2', '#65a30d'];
+const CATS = { turismo: ['Ponto turístico', 'star'], praia: ['Praia', 'wave'], mirante: ['Mirante / trilha', 'eye'], comida: ['Restaurante / bar', 'food'], hotel: ['Hospedagem', 'bed'], transp: ['Transporte', 'bus'], compras: ['Compras', 'bag'], outro: ['Outro', 'pin'] };
+const ECATS = { comida: ['Alimentação', 'food', '#f59e0b'], transp: ['Transporte', 'bus', '#0a6cff'], hotel: ['Hospedagem', 'bed', '#8b5cf6'], ingresso: ['Ingressos e passeios', 'ticket', '#ff5a46'], compras: ['Compras', 'bag', '#ec4899'], outro: ['Outros', 'dots', '#6b7684'] };
+const RJ_BBOX = [-45.1, -23.6, -40.7, -20.6];
+const inRJ = (lat, lng) => lat > RJ_BBOX[1] && lat < RJ_BBOX[3] && lng > RJ_BBOX[0] && lng < RJ_BBOX[2];
+
+/* ================= dados (no aparelho) ================= */
+const LS = 'roteiro-rio-v2';
+const blank = () => ({ v: 2, trip: { name: 'Minha viagem', people: ['Eu', 'Acompanhante'], budget: 0, mode: 'car', u: 0 }, days: [], stops: [], exps: [], del: {}, done: {}, style: 'padrao', created: false });
+let D = (() => { try { const o = JSON.parse(localStorage.getItem(LS)); if (o && o.v === 2) return Object.assign(blank(), o); } catch (e) { } return blank(); })();
+const save = () => { try { localStorage.setItem(LS, JSON.stringify(D)); } catch (e) { toast('Sem espaço para salvar no aparelho'); } };
+const commit = () => { save(); render(); };
+const days = () => D.days.slice().sort((a, b) => (a.date || '9').localeCompare(b.date || '9') || String(a.id).localeCompare(String(b.id)));
+const dayIdx = id => days().findIndex(d => d.id === id);
+const dayOf = id => D.days.find(d => d.id === id);
+const dcol = id => COLORS[Math.max(0, dayIdx(id)) % COLORS.length];
+const stopsOf = id => D.stops.filter(s => s.day === id).sort((a, b) => (a.order - b.order) || String(a.time || '').localeCompare(String(b.time || '')));
+const isDone = id => !!D.done[id];
+const people = () => D.trip.people || ['Eu', 'Acompanhante'];
+const modeOf = id => (dayOf(id) || {}).mode || D.trip.mode || 'car';
+const touch = o => { o.u = Date.now(); return o; };
+function upsert(arr, o) { const i = D[arr].findIndex(x => x.id === o.id); touch(o); if (i >= 0) D[arr][i] = o; else D[arr].push(o); }
+function remove(arr, id) { D[arr] = D[arr].filter(x => x.id !== id); D.del[id] = Date.now(); }
+
+/* ================= estado da interface ================= */
+const U = { tab: 'hoje', view: null, sel: null, place: null, pick: null, pos: null, watch: null, snap: 'half', fitted: '', drop: null, deferred: null };
+function pickDay() {
+  const ds = days(); if (!ds.length) return null;
+  if (U.view && U.view !== 'all' && dayIdx(U.view) >= 0) return U.view;
+  const t = ds.find(d => d.date === TODAY); if (t) return t.id;
+  if (ds[0].date && TODAY < ds[0].date) return ds[0].id;
+  const pend = ds.find(d => stopsOf(d.id).some(s => !isDone(s.id)));
+  return (pend || ds[0]).id;
+}
+const curDay = () => pickDay();
+
+/* ================= rotas reais (OSRM / FOSSGIS) ================= */
+const RT = (() => { try { return JSON.parse(localStorage.getItem('rr-routes') || '{}'); } catch (e) { return {}; } })();
+const saveRT = () => { try { const k = Object.keys(RT); if (k.length > 60) for (const x of k.slice(0, k.length - 60)) delete RT[x]; localStorage.setItem('rr-routes', JSON.stringify(RT)); } catch (e) { } };
+const pending = new Set(), failed = {};
+const routeKey = (id) => { const p = stopsOf(id).filter(hasLL); return p.length < 2 ? null : modeOf(id) + ':' + p.map(s => s.lng.toFixed(5) + ',' + s.lat.toFixed(5)).join(';'); };
+async function fetchRoute(key) {
+  if (RT[key] || pending.has(key) || (failed[key] && Date.now() - failed[key] < 60000)) return; pending.add(key);
+  const [mode, coords] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+  const url = mode === 'foot' ? `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${coords}?overview=full&geometries=geojson` : `https://routing.openstreetmap.de/routed-car/route/v1/driving/${coords}?overview=full&geometries=geojson`;
+  try {
+    const r = await fetch(url); if (!r.ok) throw 0; const j = await r.json();
+    if (j.code !== 'Ok' || !j.routes?.[0]) throw 0;
+    RT[key] = { g: j.routes[0].geometry.coordinates.map(c => [+c[0].toFixed(5), +c[1].toFixed(5)]), legs: j.routes[0].legs.map(l => [Math.round(l.duration), Math.round(l.distance)]) };
+    saveRT();
+  } catch (e) { failed[key] = Date.now(); pending.delete(key); return; } pending.delete(key);
+  drawRoutes(); if (U.tab !== 'gastos' && U.tab !== 'mais') renderSheet();
+}
+function legsOf(id) {
+  const p = stopsOf(id).filter(hasLL), k = routeKey(id), r = k && RT[k];
+  const out = {}; // stopId -> [sec, meters, real]
+  for (let i = 1; i < p.length; i++) {
+    if (r && r.legs[i - 1]) out[p[i].id] = [r.legs[i - 1][0], r.legs[i - 1][1], true];
+    else { const km = hav(p[i - 1], p[i]) * 1.3; out[p[i].id] = [km / (modeOf(id) === 'foot' ? 4.5 : 30) * 3600, km * 1000, false]; }
+  }
+  return out;
+}
+const legTxt = (l, id) => l ? `${ico(modeOf(id) === 'foot' ? 'walk' : 'car', 'sm')}${l[2] ? '' : '≈ '}${fmtMin(l[0])} · ${fmtKm(l[1] / 1000)}` : '';
+
+/* ================= links de navegação ================= */
+const ll = s => s.lat + ',' + s.lng;
+const gmTo = s => `https://www.google.com/maps/dir/?api=1&destination=${ll(s)}&travelmode=${modeOf(s.day) === 'foot' ? 'walking' : 'driving'}`;
+const wazeTo = s => `https://waze.com/ul?ll=${ll(s)}&navigate=yes`;
+const gmDay = (list, fromHere) => { const p = list.filter(hasLL); if (!p.length) return null; const mode = modeOf(p[0].day) === 'foot' ? 'walking' : 'driving';
+  const dest = p[p.length - 1]; let w, o = '';
+  if (fromHere || p.length === 1) w = p.slice(0, -1); else { o = '&origin=' + ll(p[0]); w = p.slice(1, -1); }
+  w = w.slice(0, 9); return `https://www.google.com/maps/dir/?api=1${o}&destination=${ll(dest)}${w.length ? '&waypoints=' + encodeURIComponent(w.map(ll).join('|')) : ''}&travelmode=${mode}`; };
+
+/* ================= mapa ================= */
+const STYLE = {
+  padrao: 'https://tiles.openfreemap.org/styles/liberty',
+  claro: 'https://tiles.openfreemap.org/styles/positron',
+  sat: { version: 8, sources: { sat: { type: 'raster', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], tileSize: 256, maxzoom: 19, attribution: 'Imagens © Esri, Maxar, Earthstar Geographics' } }, layers: [{ id: 'sat', type: 'raster', source: 'sat' }] }
+};
+const STYLE_NAMES = { padrao: 'Padrão', claro: 'Claro', sat: 'Satélite' };
+let map = null, markers = [], meMarker = null, dropMarker = null, mapReady = false;
+function initMap() {
+  if (!window.maplibregl) { toast('Não foi possível carregar o mapa'); return; }
+  map = new maplibregl.Map({ container: 'map', style: STYLE[D.style] || STYLE.padrao, center: [-43.2, -22.92], zoom: 10, attributionControl: false, pitchWithRotate: false, dragRotate: false, maxBounds: [[-47.5, -25], [-38.5, -19]] });
+  map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left');
+  map.touchZoomRotate.disableRotation();
+  map.on('style.load', () => { addLayers(); mapReady = true; drawRoutes(); });
+  map.on('load', () => { fitView(true); });
+  map.on('click', onMapClick);
+  let lp = null;
+  map.on('touchstart', e => { if (e.originalEvent.touches.length !== 1) { clearTimeout(lp); return; } const pt = e.lngLat; lp = setTimeout(() => onLongPress(pt), 550); });
+  ['touchend', 'touchmove', 'movestart', 'touchcancel'].forEach(ev => map.on(ev, () => clearTimeout(lp)));
+  map.on('contextmenu', e => onLongPress(e.lngLat));
+}
+function addLayers() {
+  if (map.getSource('routes')) return;
+  map.addSource('routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  map.addLayer({ id: 'route-case', type: 'line', source: 'routes', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 5, 15, 10], 'line-opacity': ['get', 'o'] } });
+  map.addLayer({ id: 'route-line', type: 'line', source: 'routes', filter: ['!', ['get', 'est']], layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': ['get', 'c'], 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3, 15, 6], 'line-opacity': ['get', 'o'] } });
+  map.addLayer({ id: 'route-est', type: 'line', source: 'routes', filter: ['get', 'est'], layout: { 'line-join': 'round' }, paint: { 'line-color': ['get', 'c'], 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3, 15, 5], 'line-opacity': ['get', 'o'], 'line-dasharray': [1.6, 1.4] } });
+}
+const visibleDays = () => U.view === 'all' ? days().map(d => d.id) : [curDay()].filter(Boolean);
+function drawRoutes() {
+  if (!map || !mapReady || !map.getSource('routes')) return;
+  const feats = [];
+  for (const id of visibleDays()) {
+    const p = stopsOf(id).filter(hasLL); if (p.length < 2) continue;
+    const k = routeKey(id), r = RT[k];
+    if (r) feats.push({ type: 'Feature', properties: { c: dcol(id), o: .95, est: false }, geometry: { type: 'LineString', coordinates: r.g } });
+    else { feats.push({ type: 'Feature', properties: { c: dcol(id), o: .8, est: true }, geometry: { type: 'LineString', coordinates: p.map(s => [s.lng, s.lat]) } }); if (navigator.onLine) fetchRoute(k); }
+  }
+  map.getSource('routes').setData({ type: 'FeatureCollection', features: feats });
+}
+function drawMarkers() {
+  if (!map) return;
+  markers.forEach(m => m.remove()); markers = [];
+  for (const id of visibleDays()) {
+    const list = stopsOf(id), nx = list.find(s => !isDone(s.id)), c = dcol(id);
+    list.forEach((s, i) => {
+      if (!hasLL(s)) return;
+      const el = document.createElement('div'); el.className = 'mk';
+      el.innerHTML = `<button class="pin${isDone(s.id) ? ' done' : ''}${U.view !== 'all' && nx === s ? ' next' : ''}${U.sel === s.id ? ' sel' : ''}" style="--c:${c}" aria-label="${i + 1}. ${esc(s.name)}"><b>${isDone(s.id) ? '✓' : i + 1}</b></button>`;
+      el.addEventListener('click', ev => { ev.stopPropagation(); openStop(s.id); });
+      markers.push(new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -6] }).setLngLat([s.lng, s.lat]).addTo(map));
+      el.removeAttribute('aria-label'); el.removeAttribute('role'); el.tabIndex = -1;
+    });
+  }
+}
+function padding() { const h = sheetVisible(); return { top: 140, bottom: Math.min(h, innerHeight * .6) + 30, left: 40, right: 70 }; }
+function fitView(instant) {
+  if (!map) return;
+  const pts = visibleDays().flatMap(id => stopsOf(id).filter(hasLL));
+  if (!pts.length) { map.easeTo({ center: [-43.2, -22.92], zoom: 10, padding: padding(), duration: instant ? 0 : 600 }); return; }
+  const b = new maplibregl.LngLatBounds(); pts.forEach(s => b.extend([s.lng, s.lat]));
+  map.fitBounds(b, { padding: padding(), maxZoom: 15.5, duration: instant ? 0 : 700 });
+}
+function flyTo(lng, lat, z = 15.5) { if (map) map.flyTo({ center: [lng, lat], zoom: Math.max(map.getZoom(), z), padding: padding(), duration: 800 }); }
+function setStyle(k) { if (!map || !STYLE[k]) return; D.style = k; save(); mapReady = false; map.setStyle(STYLE[k]); renderLayers(); }
+function onMapClick(e) {
+  if (U.pick || (e.originalEvent && e.originalEvent.target && e.originalEvent.target.closest && e.originalEvent.target.closest('.pin,.drop,.me'))) return;
+  $('#layers').hidden = true;
+  const f = map.queryRenderedFeatures(e.point).find(x => x.properties && x.properties.name && /poi|place|landuse|park|water_name|aeroway|transportation_name|mountain/.test((x.layer.id || '') + ' ' + (x.sourceLayer || '')));
+  if (f) {
+    const p = f.properties; const name = p['name:pt'] || p.name;
+    showPlace({ name, lat: e.lngLat.lat, lng: e.lngLat.lng, sub: catLabelFromOSM(p.class, p.subclass), cat: catFromOSM(p.class, p.subclass) });
+  } else if (U.place) { closePlace(); }
+}
+async function onLongPress(pt) {
+  if (U.pick) return;
+  showPlace({ name: 'Local marcado', lat: pt.lat, lng: pt.lng, sub: 'Buscando endereço…', cat: 'outro' });
+  const r = await reverse(pt.lat, pt.lng);
+  if (U.place && U.place.lat === pt.lat) { U.place = { ...U.place, ...r }; renderSheet(); }
+}
+
+/* ================= busca de lugares (Photon / Nominatim) ================= */
+function catFromOSM(k, v) { k = k || ''; v = v || '';
+  if (/beach/.test(v + k)) return 'praia';
+  if (/viewpoint|peak|cliff|mountain/.test(v + k)) return 'mirante';
+  if (/restaurant|cafe|bar|pub|fast_food|food|ice_cream|bakery/.test(v + k)) return 'comida';
+  if (/hotel|hostel|guest_house|motel|apartment|lodging/.test(v + k)) return 'hotel';
+  if (/station|bus|ferry|terminal|aerodrome|airport|railway|transport/.test(v + k)) return 'transp';
+  if (/shop|mall|marketplace|supermarket/.test(v + k)) return 'compras';
+  if (/attraction|museum|monument|memorial|artwork|castle|church|park|zoo|garden|theatre|tourism|historic|island/.test(v + k)) return 'turismo';
+  return 'outro'; }
+function catLabelFromOSM(k, v) { const c = catFromOSM(k, v); return c === 'outro' ? (String(v || k || 'Lugar').replace(/_/g, ' ')) : CATS[c][0]; }
+let qT = 0, qAbort = null;
+async function search(q) {
+  if (qAbort) qAbort.abort(); qAbort = new AbortController();
+  const c = map ? map.getCenter() : { lat: -22.92, lng: -43.2 };
+  try {
+    const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=8&lat=${c.lat}&lon=${c.lng}&bbox=${RJ_BBOX.join(',')}`, { signal: qAbort.signal });
+    if (!r.ok) throw 0; const j = await r.json();
+    return j.features.map(f => { const p = f.properties, [lng, lat] = f.geometry.coordinates;
+      const sub = [p.street && (p.street + (p.housenumber ? ', ' + p.housenumber : '')), p.district || p.locality, p.city || p.county, p.state].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ');
+      return { name: p.name || p.street || q, lat, lng, sub, cat: catFromOSM(p.osm_key, p.osm_value), kind: catLabelFromOSM(p.osm_key, p.osm_value) }; });
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw e;
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=pt-BR&viewbox=${RJ_BBOX[0]},${RJ_BBOX[3]},${RJ_BBOX[2]},${RJ_BBOX[1]}&bounded=1&q=${encodeURIComponent(q)}`, { signal: qAbort.signal });
+    const j = await r.json();
+    return j.map(x => ({ name: x.name || x.display_name.split(',')[0], lat: +x.lat, lng: +x.lon, sub: x.display_name.split(',').slice(1, 4).join(' ·'), cat: catFromOSM(x.category, x.type), kind: catLabelFromOSM(x.category, x.type) }));
+  }
+}
+async function reverse(lat, lng) {
+  try { const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=pt-BR&lat=${lat}&lon=${lng}`); const j = await r.json();
+    const a = j.address || {}; const name = j.name || [a.road, a.house_number].filter(Boolean).join(', ') || a.suburb || 'Local marcado';
+    return { name, sub: [a.road, a.suburb, a.city || a.town || a.village].filter(Boolean).join(' · '), cat: catFromOSM(j.category, j.type) };
+  } catch (e) { return { sub: `${lat.toFixed(5)}, ${lng.toFixed(5)}` }; }
+}
+function showResults(list, q) {
+  const R = $('#results');
+  if (!list) { R.hidden = true; return; }
+  R.hidden = false;
+  R.innerHTML = list.length ? list.map((x, i) => `<button class="res" data-act="res" data-i="${i}"><span class="ri">${ico(CATS[x.cat][1], 'sm')}</span><span style="flex:1;min-width:0"><b>${esc(x.name)}</b><small>${esc(x.kind)}${x.sub ? ' · ' + esc(x.sub) : ''}</small></span></button>`).join('') : `<div class="res-empty">Nada encontrado para “${esc(q)}” no estado do Rio.</div>`;
+  R._list = list;
+}
+$('#q').addEventListener('input', e => { const q = e.target.value.trim(); $('#qx').hidden = !q; clearTimeout(qT);
+  if (q.length < 3) { showResults(null); return; }
+  qT = setTimeout(async () => { try { showResults(await search(q), q); } catch (err) { if (err && err.name !== 'AbortError') { $('#results').hidden = false; $('#results').innerHTML = '<div class="res-empty">Sem conexão para buscar agora.</div>'; } } }, 320); });
+$('#searchForm').addEventListener('submit', e => { e.preventDefault(); const l = $('#results')._list; if (l && l[0]) pickResult(l[0]); });
+$('#qx').addEventListener('click', () => { $('#q').value = ''; $('#qx').hidden = true; showResults(null); });
+function pickResult(x) { showResults(null); $('#q').blur(); showPlace(x); }
+
+/* ================= lugar selecionado ================= */
+function showPlace(p) {
+  U.place = p; U.sel = null;
+  if (dropMarker) dropMarker.remove();
+  const el = document.createElement('div'); el.innerHTML = '<div class="drop"></div>';
+  dropMarker = new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([p.lng, p.lat]).addTo(map);
+  setSnap('peek'); renderSheet(); flyTo(p.lng, p.lat, 14.5); drawMarkers();
+}
+function closePlace() { U.place = null; if (dropMarker) { dropMarker.remove(); dropMarker = null; } renderSheet(); }
+
+/* ================= folha deslizante ================= */
+const sheet = $('#sheet');
+const sheetFull = () => sheet.offsetHeight;
+const SNAPS = { peek: () => Math.min(250, sheetFull()), half: () => Math.round(sheetFull() * .52), full: () => sheetFull() };
+let curY = 0;
+const sheetVisible = () => sheetFull() - curY;
+function applyY(y, anim = true) {
+  curY = Math.max(0, Math.min(sheetFull() - 70, y));
+  sheet.classList.toggle('drag', !anim);
+  sheet.style.transform = `translateY(${curY}px)`;
+  document.documentElement.style.setProperty('--sheetH', `calc(${Math.round(sheetVisible())}px + var(--navH))`);
+  $('#sbody').style.maxHeight = (sheetVisible() - 26) + 'px';
+}
+function setSnap(s) { U.snap = s; applyY(sheetFull() - SNAPS[s]()); }
+(() => {
+  let st = null;
+  const down = e => { if (e.button > 0) return; const head = e.target.closest('.grab,.shead'); if (!head) return; st = { y: e.clientY, y0: curY, t: Date.now(), moved: false, id: e.pointerId }; };
+  const move = e => { if (!st || e.pointerId !== st.id) return; const dy = e.clientY - st.y; if (Math.abs(dy) > 5) { if (!st.moved) { st.moved = true; try { sheet.setPointerCapture(e.pointerId); } catch (_) { } } applyY(st.y0 + dy, false); } };
+  const up = e => { if (!st || e.pointerId !== st.id) return; const s = st; st = null;
+    if (!s.moved) { if (e.target.closest('.grab')) setSnap(U.snap === 'full' ? 'peek' : U.snap === 'peek' ? 'half' : 'full'); return; }
+    const v = (e.clientY - s.y) / Math.max(1, Date.now() - s.t); const vis = sheetVisible() - v * 220;
+    const best = Object.keys(SNAPS).map(k => [k, Math.abs(SNAPS[k]() - vis)]).sort((a, b) => a[1] - b[1])[0][0];
+    setSnap(best); };
+  sheet.addEventListener('pointerdown', down); sheet.addEventListener('pointermove', move);
+  sheet.addEventListener('pointerup', up); sheet.addEventListener('pointercancel', up);
+  $('#grab').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSnap(U.snap === 'full' ? 'half' : 'full'); } });
+  addEventListener('resize', () => setSnap(U.snap));
+})();
+
+/* ================= telas da folha ================= */
+function header() {
+  const n = (D.trip.name || 'R').trim(); $('#avatar').textContent = (n[0] || 'R').toUpperCase();
+  document.title = D.created ? D.trip.name + ' · Roteiro' : 'Roteiro Rio';
+}
+function chips() {
+  const C = $('#chips');
+  if (!D.created || !days().length) { C.innerHTML = ''; return; }
+  const cd = curDay();
+  C.innerHTML = `<button class="chip${U.view === 'all' ? ' on' : ''}" data-act="view" data-id="all">Todos os dias</button>` +
+    days().map((d, i) => `<button class="chip${U.view !== 'all' && cd === d.id ? ' on' : ''}" style="--c:${dcol(d.id)}" data-act="view" data-id="${esc(d.id)}"><i></i>Dia ${i + 1}<span style="opacity:.75;font-weight:500">· ${esc(fmtDay(d.date, { day: 'numeric', month: 'short' }))}</span></button>`).join('');
+}
+function welcome() {
+  return `<div class="empty"><div class="hero">${ico('route')}</div><h2>Monte sua viagem</h2><p class="mut" style="margin:0 0 16px">Dias, pontos no mapa, rotas e gastos — tudo num lugar só, funcionando até sem internet.</p></div>
+  <form id="fNew" class="soft">
+    <label class="f">Nome da viagem<input name="tname" required value="Férias no Rio" maxlength="60"></label>
+    <div class="g2"><label class="f">Primeiro dia<input type="date" name="start" required value="2027-01-09"></label><label class="f">Quantos dias<input type="number" name="n" min="1" max="30" value="3" required></label></div>
+    <div class="g2"><label class="f">Seu nome<input name="p0" value="Eu" maxlength="24"></label><label class="f">Quem vai junto<input name="p1" value="Acompanhante" maxlength="24"></label></div>
+    <div class="btns fill"><button class="btn pri">Criar viagem</button></div>
+  </form>
+  <div class="btns fill" style="margin-top:10px"><button class="btn line" data-act="example">Ver um roteiro de exemplo</button></div>
+  <p class="tiny mut" style="text-align:center">Recebeu um link de roteiro? Abra o link neste celular que ele entra aqui.</p>`;
+}
+function renderHoje() {
+  if (!D.created) return welcome();
+  const id = curDay(); if (!id) return `<div class="empty"><h2>Sem dias ainda</h2><button class="btn pri" data-act="addday">${ico('plus')}Adicionar dia</button></div>`;
+  const i = dayIdx(id), d = dayOf(id), c = dcol(id), list = stopsOf(id), done = list.filter(s => isDone(s.id)).length, nx = list.find(s => !isDone(s.id)), legs = legsOf(id);
+  const spent = D.exps.filter(x => x.day === id).reduce((a, x) => a + num(x.amount), 0);
+  let h = `<div class="shead"><div><div class="eyebrow">Dia ${i + 1} · ${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</div><h2>${esc(d.title || 'Roteiro do dia')}</h2></div><div class="ring" style="--p:${list.length ? done / list.length * 100 : 0};--c:${c}"><span>${done}/${list.length}</span></div></div>`;
+  if (!list.length) return h + `<div class="soft"><b>Nenhum ponto neste dia.</b><p class="mut tiny" style="margin:4px 0 12px">Busque um lugar lá em cima ou adicione direto.</p><button class="btn pri" data-act="addstop" data-id="${esc(id)}">${ico('plus')}Adicionar ponto</button></div>`;
+  if (nx) {
+    const n = list.indexOf(nx) + 1, lg = legs[nx.id], away = U.pos && hasLL(nx) ? hav(U.pos, nx) : null;
+    const after = list[list.indexOf(nx) + 1];
+    h += `<div class="nextc" style="--c:${c}"><div class="row"><span class="badge">${n}</span><div style="flex:1"><div class="eyebrow">${done ? 'Próxima parada' : 'Primeira parada'}${nx.time ? ' · ' + esc(nx.time) : ''}</div><h3>${esc(nx.name)}</h3>
+      <div class="meta"><span>${ico(CATS[nx.cat]?.[1] || 'pin', 'sm')}${esc(CATS[nx.cat]?.[0] || '')}</span>${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : (lg && done ? `<span>${legTxt(lg, id)}</span>` : '')}</div>
+      ${nx.note ? `<p class="tiny" style="margin:8px 0 0;color:var(--ink-2)">${esc(nx.note)}</p>` : ''}</div></div>
+      <div class="btns">${hasLL(nx) ? `<a class="btn pri" style="flex:1" href="${gmTo(nx)}" target="_blank" rel="noopener">${ico('nav')}Navegar</a><a class="btn line" href="${wazeTo(nx)}" target="_blank" rel="noopener">Waze</a>` : `<button class="btn pri" style="flex:1" data-act="edit" data-id="${esc(nx.id)}">${ico('pin')}Definir local</button>`}<button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei</button></div>
+      ${after ? `<p class="tiny mut" style="margin:12px 0 0">Depois: <b style="color:var(--ink)">${esc(after.name)}</b>${after.time ? ' às ' + esc(after.time) : ''}${legs[after.id] ? ' · ' + fmtMin(legs[after.id][0]) : ''}</p>` : '<p class="tiny mut" style="margin:12px 0 0">Última parada do dia</p>'}</div>`;
+  } else {
+    const nd = days()[i + 1];
+    h += `<div class="nextc" style="--c:var(--ok)"><div class="row"><span class="badge">${ico('check')}</span><div><div class="eyebrow">Dia ${i + 1} completo</div><h3>Todos os ${list.length} pontos visitados</h3></div></div>${nd ? `<button class="btn tonal" data-act="view" data-id="${esc(nd.id)}">Ver o dia ${i + 2}</button>` : '<p class="tiny mut" style="margin:0">Fim do roteiro. Boa volta!</p>'}</div>`;
+  }
+  h += `<div class="sec"><h3>Linha do tempo</h3><button class="link" data-act="addstop" data-id="${esc(id)}">${ico('plus', 'sm')}Ponto</button></div><ol class="tl" style="--c:${c}">`;
+  list.forEach((s, j) => {
+    if (j && legs[s.id]) h += `<li class="leg"><span></span><i></i><span>${legTxt(legs[s.id], id)}</span></li>`;
+    h += `<li class="${isDone(s.id) ? 'done' : ''}${s === nx ? ' now' : ''}"><time>${esc(s.time || '—')}</time><button class="dot" data-act="toggle" data-id="${esc(s.id)}" aria-label="${isDone(s.id) ? 'Desmarcar' : 'Marcar visitado'}: ${esc(s.name)}">${isDone(s.id) ? ico('check', 'sm') : j + 1}</button><button class="tb" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(CATS[s.cat]?.[0] || '')}${hasLL(s) ? '' : ' · <span style="color:var(--acc)">sem local</span>'}</small></button></li>`;
+  });
+  h += `</ol>`;
+  const url = gmDay(list.filter(s => !isDone(s.id)), true);
+  h += `<div class="btns fill" style="margin-top:16px">${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Rota do restante</a>` : ''}<button class="btn line sm" data-act="addexp" data-id="${esc(id)}">${ico('wallet', 'sm')}Gasto · ${brl(spent)}</button></div>`;
+  return h;
+}
+function renderRoteiro() {
+  if (!D.created) return welcome();
+  const ds = days(), total = D.stops.length;
+  let h = `<div class="shead"><div><div class="eyebrow">${ds.length} ${ds.length === 1 ? 'dia' : 'dias'} · ${total} ${total === 1 ? 'ponto' : 'pontos'}</div><h2>Roteiro</h2></div><button class="btn tonal sm" style="margin-left:auto" data-act="share">${ico('share', 'sm')}Enviar</button></div>`;
+  h += ds.map((d, i) => {
+    const c = dcol(d.id), list = stopsOf(d.id), legs = legsOf(d.id), m = modeOf(d.id), url = gmDay(list);
+    const tot = Object.values(legs).reduce((a, l) => [a[0] + l[0], a[1] + l[1]], [0, 0]);
+    return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}${list.length > 1 ? ' · ' + fmtMin(tot[0]) + ' em deslocamento' : ''}</small></div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
+    <ol class="stops">${list.map((s, j) => `${j && legs[s.id] ? `<li class="sleg">${legTxt(legs[s.id], d.id)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(s.time || 'sem horário')} · ${esc(CATS[s.cat]?.[0] || '')}${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small></button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
+    <div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button><span class="seg" role="group" aria-label="Como se deslocar"><button class="${m === 'car' ? 'on' : ''}" data-act="mode" data-id="${esc(d.id)}" data-m="car">${ico('car', 'sm')}Carro</button><button class="${m === 'foot' ? 'on' : ''}" data-act="mode" data-id="${esc(d.id)}" data-m="foot">${ico('walk', 'sm')}A pé</button></span>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
+  }).join('');
+  h += `<div class="btns fill"><button class="btn line" data-act="addday">${ico('plus')}Adicionar dia</button></div>`;
+  return h;
+}
+function balance() { const paid = [0, 0], owe = [0, 0]; for (const x of D.exps) { const a = num(x.amount), p = x.payer === 1 ? 1 : 0; paid[p] += a; if (x.split === 'p0') owe[0] += a; else if (x.split === 'p1') owe[1] += a; else { owe[0] += a / 2; owe[1] += a / 2; } } return { paid, owe, net: paid[0] - owe[0] }; }
+function bars(rows) { const mx = Math.max(1, ...rows.map(r => r[1])); return `<div class="bars">${rows.map(r => `<div class="bar" style="--c:${r[2]}"><span>${esc(r[0])}</span><span>${brl(r[1])}</span><i><b style="width:${r[1] / mx * 100}%"></b></i></div>`).join('')}</div>`; }
+function renderGastos() {
+  if (!D.created) return welcome();
+  const p = people(), tot = D.exps.reduce((a, x) => a + num(x.amount), 0), bud = num(D.trip.budget), { paid, owe, net } = balance();
+  let h = `<div class="shead"><div><div class="eyebrow">Total gasto</div><div class="total">${brl(tot)}</div></div><button class="btn acc sm" style="margin-left:auto" data-act="addexp">${ico('plus', 'sm')}Gasto</button></div>`;
+  if (bud) { const pc = tot / bud * 100; h += `<div class="meter"><i class="${pc > 100 ? 'over' : ''}" style="width:${Math.min(100, pc)}%"></i></div><p class="tiny mut" style="margin:6px 0 0">${pc > 100 ? 'Passou ' + brl(tot - bud) + ' do' : 'Restam ' + brl(bud - tot) + ' do'} orçamento de ${brl(bud)} · ${brl(tot / 2)} por pessoa</p>`; }
+  else h += `<button class="link" data-act="trip">Definir orçamento</button>`;
+  h += Math.abs(net) < .01 ? `<div class="settle ok">${ico('check')}Contas em dia entre vocês</div>` : `<div class="settle">${ico('wallet')}<span>Para acertar: <b>${esc(p[net > 0 ? 1 : 0])} → ${esc(p[net > 0 ? 0 : 1])}</b> · ${brl(Math.abs(net))}</span></div>`;
+  h += `<div class="split"><div class="soft"><span class="tiny mut">${esc(p[0])} pagou</span><b>${brl(paid[0])}</b><span class="tiny mut">parte: ${brl(owe[0])}</span></div><div class="soft"><span class="tiny mut">${esc(p[1])} pagou</span><b>${brl(paid[1])}</b><span class="tiny mut">parte: ${brl(owe[1])}</span></div></div>`;
+  if (!D.exps.length) return h + `<div class="empty" style="padding-top:22px"><p class="mut">Nenhum gasto ainda. Lance o primeiro — o app divide entre vocês automaticamente.</p></div>`;
+  const bc = {}; for (const x of D.exps) bc[x.cat] = (bc[x.cat] || 0) + num(x.amount);
+  h += `<div class="sec"><h3>Por categoria</h3></div>` + bars(Object.entries(bc).sort((a, b) => b[1] - a[1]).map(([k, v]) => [(ECATS[k] || ECATS.outro)[0], v, (ECATS[k] || ECATS.outro)[2]]));
+  const byDay = days().map((d, i) => ['Dia ' + (i + 1) + ' · ' + fmtDay(d.date, { day: 'numeric', month: 'short' }), D.exps.filter(x => x.day === d.id).reduce((a, x) => a + num(x.amount), 0), dcol(d.id)]);
+  byDay.push(['Geral / antes da viagem', D.exps.filter(x => dayIdx(x.day) < 0).reduce((a, x) => a + num(x.amount), 0), '#98a2b3']);
+  h += `<div class="sec"><h3>Por dia</h3></div>` + bars(byDay.filter(r => r[1] > 0));
+  h += `<div class="sec"><h3>Lançamentos</h3><span class="tiny mut">${D.exps.length}</span></div><ul class="exl">` + D.exps.slice().sort((a, b) => (b.at || 0) - (a.at || 0)).map(x => { const e = ECATS[x.cat] || ECATS.outro, di = dayIdx(x.day);
+    return `<li><button data-act="editexp" data-id="${esc(x.id)}"><span class="ei" style="background:${e[2]}">${ico(e[1], 'sm')}</span><span class="t"><b>${esc(x.desc || e[0])}</b><small>${di >= 0 ? 'Dia ' + (di + 1) : 'Geral'} · ${esc(p[x.payer === 1 ? 1 : 0])} pagou${x.split === 'p0' ? ' · só ' + esc(p[0]) : x.split === 'p1' ? ' · só ' + esc(p[1]) : ''}</small></span><span class="v">${brl(x.amount)}</span></button></li>`; }).join('') + `</ul>`;
+  return h;
+}
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function renderMais() {
+  let h = `<div class="shead"><div><div class="eyebrow">${D.created ? esc(D.trip.name) : 'Roteiro Rio'}</div><h2>Mais</h2></div></div>`;
+  const inst = standalone() ? ['Aplicativo instalado', 'Você já está usando o app no celular'] : ['Instalar no celular', isIOS ? 'Safari › Compartilhar › Adicionar à Tela de Início' : 'Coloca o ícone na tela inicial, abre em tela cheia'];
+  h += `<div class="list"><button class="li" data-act="install"><span class="lic">${ico('phone')}</span><span><b>${inst[0]}</b><small>${inst[1]}</small></span>${ico('chev', 'chev')}</button>`;
+  if (D.created) h += `<button class="li" data-act="share"><span class="lic">${ico('share')}</span><span><b>Enviar roteiro para alguém</b><small>Link que abre o roteiro no celular da outra pessoa</small></span>${ico('chev', 'chev')}</button>
+    <button class="li" data-act="offline"><span class="lic">${ico('cloud')}</span><span><b>Salvar mapas para usar offline</b><small>Baixa o mapa das regiões do roteiro</small></span>${ico('chev', 'chev')}</button>`;
+  h += `</div>`;
+  if (D.created) h += `<div class="sec"><h3>Viagem</h3></div><div class="list"><button class="li" data-act="trip"><span class="lic">${ico('gear')}</span><span><b>Nome, pessoas e orçamento</b><small>${esc(people().join(' e '))}${D.trip.budget ? ' · ' + brl(D.trip.budget) : ''}</small></span>${ico('chev', 'chev')}</button>
+    <button class="li" data-act="layers"><span class="lic">${ico('layers')}</span><span><b>Tipo de mapa</b><small>${STYLE_NAMES[D.style] || 'Padrão'}</small></span>${ico('chev', 'chev')}</button></div>`;
+  h += `<div class="sec"><h3>Dados</h3></div><div class="list">${D.created ? `<button class="li" data-act="export"><span class="lic">${ico('download')}</span><span><b>Baixar cópia de segurança</b><small>Arquivo com todo o roteiro e gastos</small></span>${ico('chev', 'chev')}</button>` : ''}
+    <label class="li" style="cursor:pointer"><span class="lic">${ico('upload')}</span><span><b>Restaurar de um arquivo</b><small>Abre uma cópia de segurança</small></span><input type="file" id="importFile" accept="application/json,.json" hidden></label>
+    ${D.created ? `<button class="li" data-act="wipe"><span class="lic" style="background:#fff1ef;color:var(--acc)">${ico('trash')}</span><span><b>Apagar viagem deste aparelho</b><small>Não afeta o celular da outra pessoa</small></span></button>` : ''}</div>
+    <p class="tiny mut" style="margin:16px 2px 0">Mapa © OpenStreetMap, OpenMapTiles, OpenFreeMap. Rotas: OSRM / FOSSGIS. Busca: Photon (Komoot) e Nominatim. Os dados ficam salvos só neste aparelho.</p>`;
+  return h;
+}
+function renderStopCard(id) {
+  const s = D.stops.find(x => x.id === id); if (!s) { U.sel = null; return renderTab(); }
+  const list = stopsOf(s.day), n = list.indexOf(s) + 1, di = dayIdx(s.day), c = dcol(s.day), lg = legsOf(s.day)[s.id], away = U.pos && hasLL(s) ? hav(U.pos, s) : null;
+  return `<div class="shead"><button class="btn line ic sm" data-act="back" aria-label="Voltar">${ico('back', 'sm')}</button><div style="flex:1"><div class="eyebrow" style="color:${c}">Dia ${di + 1} · Parada ${n}${s.time ? ' · ' + esc(s.time) : ''}</div><h2>${esc(s.name)}</h2></div></div>
+  <div class="meta" style="margin:-6px 0 12px"><span>${ico(CATS[s.cat]?.[1] || 'pin', 'sm')}${esc(CATS[s.cat]?.[0] || '')}</span>${lg ? `<span>${legTxt(lg, s.day)} da parada anterior</span>` : ''}${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : ''}${isDone(s.id) ? `<span style="color:var(--ok)">${ico('check', 'sm')}Visitado</span>` : ''}</div>
+  ${s.addr ? `<p class="tiny mut" style="margin:0 0 10px">${esc(s.addr)}</p>` : ''}${s.note ? `<div class="soft tiny" style="margin:0 0 14px;white-space:pre-wrap">${esc(s.note)}</div>` : ''}
+  <div class="btns" style="margin-bottom:10px">${hasLL(s) ? `<a class="btn pri" style="flex:1;background:${c}" href="${gmTo(s)}" target="_blank" rel="noopener">${ico('nav')}Navegar</a><a class="btn line" href="${wazeTo(s)}" target="_blank" rel="noopener">Waze</a>` : `<button class="btn pri" style="flex:1" data-act="edit" data-id="${esc(s.id)}">${ico('pin')}Definir local</button>`}</div>
+  <div class="btns fill"><button class="btn tonal" data-act="toggle" data-id="${esc(s.id)}">${ico('check')}${isDone(s.id) ? 'Desmarcar' : 'Cheguei'}</button><button class="btn line" data-act="edit" data-id="${esc(s.id)}">${ico('edit')}Editar</button></div>`;
+}
+function renderPlaceCard() {
+  const p = U.place, ds = days(), cd = curDay();
+  return `<div class="shead"><button class="btn line ic sm" data-act="closeplace" aria-label="Fechar">${ico('x', 'sm')}</button><div style="flex:1"><div class="eyebrow">${esc(p.kind || CATS[p.cat]?.[0] || 'Lugar')}</div><h2>${esc(p.name)}</h2></div></div>
+  ${p.sub ? `<p class="tiny mut" style="margin:-6px 0 14px">${esc(p.sub)}</p>` : ''}
+  ${D.created && ds.length ? `<div class="btns fill" style="margin-bottom:10px"><button class="btn pri" data-act="addplace">${ico('plus')}Adicionar ao Dia ${dayIdx(cd) + 1}</button></div><div class="btns fill"><button class="btn line sm" data-act="addplace" data-other="1">Escolher outro dia</button><a class="btn line sm" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener">Ver no Google Maps</a></div>` : `<div class="btns fill"><a class="btn line" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener">Ver no Google Maps</a></div>`}`;
+}
+function renderTab() { return { hoje: renderHoje, roteiro: renderRoteiro, gastos: renderGastos, mais: renderMais }[U.tab](); }
+function renderSheet() {
+  const b = $('#sbody'), st = b.scrollTop;
+  b.innerHTML = U.place ? renderPlaceCard() : U.sel ? renderStopCard(U.sel) : renderTab();
+  if (!U.place && !U.sel) b.scrollTop = st;
+}
+function render() {
+  header(); chips(); renderSheet(); drawMarkers(); drawRoutes();
+  document.querySelectorAll('.nav button').forEach(x => x.classList.toggle('on', x.dataset.tab === U.tab));
+  const key = U.view + '|' + visibleDays().map(id => stopsOf(id).filter(hasLL).map(s => s.id + s.lat + s.lng).join()).join('/');
+  if (map && key !== U.fitted && !U.place && !U.pick) { U.fitted = key; fitView(); }
+}
+function renderLayers() {
+  const L = $('#layers'), prev = { padrao: 'linear-gradient(135deg,#f2efe9 0 50%,#aad3df 50%)', claro: 'linear-gradient(135deg,#fafafa 0 50%,#d4dadc 50%)', sat: 'linear-gradient(135deg,#3d5a3c 0 50%,#1e4a63 50%)' };
+  L.innerHTML = Object.keys(STYLE_NAMES).map(k => `<button class="layer${D.style === k ? ' on' : ''}" data-act="style" data-id="${k}"><span style="background:${prev[k]}"></span>${STYLE_NAMES[k]}</button>`).join('');
+}
+
+/* ================= edição (modais) ================= */
+const modal = html => { $('#mbody').innerHTML = html; $('#modal').hidden = false; };
+const mclose = () => { $('#modal').hidden = true; $('#mbody').innerHTML = ''; };
+let confirmCb = null;
+const ask = (t, sub, ok, cb) => { confirmCb = cb; modal(`<h2>${esc(t)}</h2>${sub ? `<p class="mut" style="margin:-6px 0 16px">${esc(sub)}</p>` : ''}<div class="btns fill"><button class="btn line" data-act="mclose">Cancelar</button><button class="btn acc" data-act="confirm">${esc(ok)}</button></div>`); };
+let draft = null;
+function editStop(s) {
+  draft = { ...s };
+  const isNew = !D.stops.some(x => x.id === s.id);
+  modal(`<h2>${isNew ? 'Novo ponto' : 'Editar ponto'}</h2><form id="fStop">
+  <label class="f">Nome do lugar<input name="sname" required maxlength="80" value="${esc(draft.name || '')}" placeholder="Ex.: Praia do Forno"></label>
+  <div class="g2"><label class="f">Dia<select name="day">${days().map((x, i) => `<option value="${esc(x.id)}" ${x.id === draft.day ? 'selected' : ''}>Dia ${i + 1} · ${esc(fmtDay(x.date, { day: 'numeric', month: 'short' }))}</option>`).join('')}</select></label><label class="f">Horário<input type="time" name="time" value="${esc(draft.time || '')}"></label></div>
+  <label class="f">Tipo<select name="cat">${Object.entries(CATS).map(([k, v]) => `<option value="${k}" ${k === (draft.cat || 'turismo') ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
+  <div class="locrow"><span style="color:${hasLL(draft) ? 'var(--ok)' : 'var(--acc)'}">${ico('pin')}</span><span class="tx"><b>${hasLL(draft) ? 'Local definido' : 'Sem local no mapa'}</b><span class="mut">${hasLL(draft) ? esc(draft.addr || `${draft.lat.toFixed(5)}, ${draft.lng.toFixed(5)}`) : 'Escolha no mapa para ver rotas e navegar'}</span></span><button type="button" class="btn tonal sm" data-act="pick">${hasLL(draft) ? 'Ajustar' : 'Escolher'}</button></div>
+  <label class="f">Anotações<textarea name="note" maxlength="500" placeholder="Ingresso, horário de funcionamento, dica…">${esc(draft.note || '')}</textarea></label>
+  <div class="btns fill">${isNew ? '' : `<button type="button" class="btn line" data-act="delstop" data-id="${esc(draft.id)}">${ico('trash', 'sm')}Excluir</button>`}<button class="btn pri">Salvar</button></div></form>`);
+}
+function readStop() { const f = $('#fStop'); if (!f) return; draft.name = f.sname.value.trim(); draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
+function newStop(day, extra = {}) { const l = stopsOf(day); return { id: uid(), day, order: l.length ? Math.max(...l.map(s => s.order || 0)) + 1 : 0, name: '', cat: 'turismo', time: '', note: '', ...extra }; }
+function editExp(x) {
+  const p = people(), isNew = !D.exps.some(y => y.id === x.id);
+  modal(`<h2>${isNew ? 'Novo gasto' : 'Editar gasto'}</h2><form id="fExp"><input type="hidden" name="xid" value="${esc(x.id)}">
+  <label class="f">Valor (R$)<input name="amount" required inputmode="decimal" value="${x.amount ? String(x.amount).replace('.', ',') : ''}" placeholder="0,00" style="font:700 22px var(--head)"></label>
+  <label class="f">Descrição<input name="desc" maxlength="60" value="${esc(x.desc || '')}" placeholder="Ex.: Almoço em Arraial"></label>
+  <div class="g2"><label class="f">Categoria<select name="cat">${Object.entries(ECATS).map(([k, v]) => `<option value="${k}" ${k === (x.cat || 'comida') ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label><label class="f">Dia<select name="day"><option value="">Geral / antes</option>${days().map((d, i) => `<option value="${esc(d.id)}" ${d.id === x.day ? 'selected' : ''}>Dia ${i + 1}</option>`).join('')}</select></label></div>
+  <div class="g2"><label class="f">Quem pagou<select name="payer"><option value="0">${esc(p[0])}</option><option value="1" ${x.payer === 1 ? 'selected' : ''}>${esc(p[1])}</option></select></label><label class="f">Dividir<select name="split"><option value="both">Meio a meio</option><option value="p0" ${x.split === 'p0' ? 'selected' : ''}>Só ${esc(p[0])}</option><option value="p1" ${x.split === 'p1' ? 'selected' : ''}>Só ${esc(p[1])}</option></select></label></div>
+  <div class="btns fill">${isNew ? '' : `<button type="button" class="btn line" data-act="delexp" data-id="${esc(x.id)}">${ico('trash', 'sm')}Excluir</button>`}<button class="btn pri">Salvar</button></div></form>`);
+  if (isNew && matchMedia('(pointer:fine)').matches) setTimeout(() => $('#fExp [name=amount]')?.focus(), 50);
+}
+function editDay(id) {
+  const d = dayOf(id), i = dayIdx(id); if (!d) return;
+  modal(`<h2>Dia ${i + 1}</h2><form id="fDay"><input type="hidden" name="xid" value="${esc(id)}"><label class="f">Título<input name="title" maxlength="50" value="${esc(d.title || '')}" placeholder="Ex.: Centro e Pão de Açúcar"></label><label class="f">Data<input type="date" name="date" value="${esc(d.date || '')}"></label>
+  <div class="btns fill"><button type="button" class="btn line" data-act="delday" data-id="${esc(id)}">${ico('trash', 'sm')}Excluir dia</button><button class="btn pri">Salvar</button></div></form>`);
+}
+function editTrip() {
+  const t = D.trip, p = people();
+  modal(`<h2>Viagem</h2><form id="fTrip"><label class="f">Nome da viagem<input name="tname" maxlength="60" value="${esc(t.name || '')}"></label>
+  <div class="g2"><label class="f">Pessoa 1<input name="p0" maxlength="24" value="${esc(p[0])}"></label><label class="f">Pessoa 2<input name="p1" maxlength="24" value="${esc(p[1])}"></label></div>
+  <label class="f">Orçamento total (R$)<input name="budget" inputmode="decimal" value="${t.budget ? String(t.budget).replace('.', ',') : ''}" placeholder="Ex.: 3000"></label>
+  <div class="btns fill"><button class="btn pri">Salvar</button></div></form>`);
+}
+const money = v => { v = String(v || '').trim().replace(/\s|R\$/g, ''); if (/,\d{1,2}$/.test(v)) v = v.replace(/\./g, '').replace(',', '.'); else v = v.replace(/,/g, ''); return Math.round(num(v) * 100) / 100; };
+
+/* ================= escolher no mapa ================= */
+function startPick() {
+  readStop(); mclose(); U.pick = true; closePlaceSilent();
+  $('#pickpin').hidden = false; $('#pickbar').hidden = false; $('.top').style.visibility = 'hidden';
+  sheet.style.visibility = 'hidden'; document.documentElement.style.setProperty('--sheetH', 'calc(150px + var(--navH))');
+  if (hasLL(draft)) map.jumpTo({ center: [draft.lng, draft.lat], zoom: Math.max(map.getZoom(), 16), padding: { top: 0, bottom: 0, left: 0, right: 0 } });
+  else { const p = stopsOf(draft.day).filter(hasLL).pop(); map.jumpTo({ center: p ? [p.lng, p.lat] : map.getCenter(), zoom: Math.max(map.getZoom(), 14), padding: { top: 0, bottom: 0, left: 0, right: 0 } }); }
+}
+function endPick() { U.pick = null; $('#pickpin').hidden = true; $('#pickbar').hidden = true; $('.top').style.visibility = ''; sheet.style.visibility = ''; setSnap(U.snap); }
+function closePlaceSilent() { U.place = null; if (dropMarker) { dropMarker.remove(); dropMarker = null; } }
+
+/* ================= compartilhar por link ================= */
+const b64u = bytes => { let s = ''; bytes.forEach(b => s += String.fromCharCode(b)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unb64u = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; const bin = atob(s); return Uint8Array.from(bin, c => c.charCodeAt(0)); };
+async function packTrip(withExp) {
+  const o = { v: 2, t: D.trip, d: D.days, s: D.stops.map(({ id, day, order, name, cat, time, note, lat, lng, addr, u }) => ({ id, day, order, name, cat, time, note, lat, lng, addr, u })), x: D.del };
+  if (withExp) o.e = D.exps;
+  const json = JSON.stringify(o);
+  try { const buf = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer(); return 'z' + b64u(new Uint8Array(buf)); }
+  catch (e) { return 'j' + b64u(new TextEncoder().encode(json)); }
+}
+async function unpackTrip(code) {
+  const bytes = unb64u(code.slice(1));
+  const json = code[0] === 'z' ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text() : new TextDecoder().decode(bytes);
+  return sanitize(JSON.parse(json));
+}
+function sanitize(o) {
+  if (!o || typeof o !== 'object') throw new Error('inválido');
+  const t = o.t || o.trip || {};
+  const cleanStop = s => ({ id: str(s.id, 40), day: str(s.day, 40), order: num(s.order), name: str(s.name, 80), cat: CATS[s.cat] ? s.cat : 'outro', time: /^\d\d:\d\d$/.test(s.time) ? s.time : '', note: str(s.note, 500), lat: Number.isFinite(+s.lat) && s.lat !== null ? +s.lat : undefined, lng: Number.isFinite(+s.lng) && s.lng !== null ? +s.lng : undefined, addr: str(s.addr, 160), u: num(s.u) });
+  return {
+    trip: { name: str(t.name, 60) || 'Viagem', people: [str(t.people?.[0], 24) || 'Eu', str(t.people?.[1], 24) || 'Acompanhante'], budget: num(t.budget), mode: t.mode === 'foot' ? 'foot' : 'car', u: num(t.u) },
+    days: (o.d || o.days || []).filter(d => d && d.id).map(d => ({ id: str(d.id, 40), date: pdate(d.date) ? d.date : '', title: str(d.title, 50), mode: d.mode === 'foot' ? 'foot' : d.mode === 'car' ? 'car' : undefined, u: num(d.u) })),
+    stops: (o.s || o.stops || []).filter(s => s && s.id).map(cleanStop).map(s => { if (!(hasLL(s))) { delete s.lat; delete s.lng; } return s; }),
+    exps: (o.e || o.exps) ? (o.e || o.exps).filter(x => x && x.id).map(x => ({ id: str(x.id, 40), desc: str(x.desc, 60), amount: Math.round(num(x.amount) * 100) / 100, cat: ECATS[x.cat] ? x.cat : 'outro', payer: x.payer === 1 ? 1 : 0, split: ['p0', 'p1'].includes(x.split) ? x.split : 'both', day: str(x.day, 40), at: num(x.at), u: num(x.u) })) : null,
+    del: Object.fromEntries(Object.entries(o.x || o.del || {}).slice(0, 2000).map(([k, v]) => [str(k, 40), num(v)]))
+  };
+}
+function mergeIn(o, replace) {
+  if (replace || !D.created) { const keepDone = D.done, st = D.style; D = blank(); D.done = replace ? {} : keepDone; D.style = st; }
+  const del = { ...D.del }; for (const k in o.del) del[k] = Math.max(del[k] || 0, o.del[k]);
+  const mg = (a, b) => { const m = new Map(a.map(x => [x.id, x])); for (const x of b) { const y = m.get(x.id); if (!y || (x.u || 0) >= (y.u || 0)) m.set(x.id, x); } return [...m.values()].filter(x => !(del[x.id] > (x.u || 0))); };
+  D.days = mg(D.days, o.days); D.stops = mg(D.stops, o.stops); if (o.exps) D.exps = mg(D.exps, o.exps);
+  if (!D.created || (o.trip.u || 0) >= (D.trip.u || 0)) D.trip = o.trip;
+  D.del = del; D.created = true; U.view = null; U.fitted = ''; commit(); setSnap('half');
+}
+async function share() {
+  modal(`<h2>Enviar roteiro</h2><p class="mut" style="margin:-6px 0 14px">A pessoa abre o link no celular e o roteiro entra no app dela. Mudou alguma coisa? Envie de novo: o app junta as novidades sem apagar nada.</p>
+  <label class="check"><input type="checkbox" id="shExp" checked>Incluir os gastos</label>
+  <div class="btns fill"><button class="btn line" data-act="copylink">Copiar link</button><button class="btn pri" data-act="sharelink">${ico('share')}Compartilhar</button></div>
+  <div class="btns fill" style="margin-top:10px"><button class="btn line sm" data-act="walink">Enviar pelo WhatsApp</button></div>`);
+}
+async function shareUrl() { return location.origin + location.pathname + '#r=' + await packTrip($('#shExp')?.checked); }
+async function checkIncoming() {
+  const h = location.hash; if (!h.startsWith('#r=')) return;
+  history.replaceState(null, '', location.pathname);
+  try {
+    const o = await unpackTrip(h.slice(3)); U.incoming = o;
+    const n = o.stops.length, e = o.exps ? o.exps.length : 0;
+    modal(`<h2>Roteiro recebido</h2><div class="soft" style="margin-bottom:14px"><b style="font:800 18px var(--head)">${esc(o.trip.name)}</b><div class="tiny mut">${o.days.length} dias · ${n} pontos${o.exps ? ' · ' + e + ' gastos' : ''}</div></div>
+    ${D.created ? `<p class="tiny mut" style="margin:0 0 14px">Você já tem um roteiro neste aparelho. Juntar mantém tudo e traz as novidades; substituir troca pelo recebido.</p><div class="btns fill"><button class="btn line" data-act="impreplace">Substituir</button><button class="btn pri" data-act="impmerge">Juntar</button></div>` : `<div class="btns fill"><button class="btn pri" data-act="impmerge">Abrir roteiro</button></div>`}`);
+  } catch (e) { toast('Este link de roteiro não abriu. Peça para enviar de novo.'); }
+}
+
+/* ================= offline ================= */
+const lon2t = (lon, z) => Math.floor((lon + 180) / 360 * 2 ** z);
+const lat2t = (lat, z) => { const r = lat * Math.PI / 180; return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z); };
+async function saveOffline() {
+  if (D.style === 'sat') { toast('Mude para o mapa Padrão ou Claro para salvar offline'); return; }
+  const pts = D.stops.filter(hasLL); if (!pts.length) { toast('Adicione pontos com local primeiro'); return; }
+  modal(`<h2>Salvando mapas</h2><p class="mut" id="offTxt" style="margin:-6px 0 6px">Preparando…</p><div class="progress"><i id="offBar"></i></div>`);
+  try {
+    const style = await (await fetch(STYLE[D.style])).json();
+    const src = Object.values(style.sources).find(s => s.type === 'vector' && s.url);
+    const tj = await (await fetch(src.url)).json(); const tpl = tj.tiles[0];
+    const urls = new Set();
+    const groups = days().map(d => stopsOf(d.id).filter(hasLL)).filter(g => g.length);
+    for (const g of groups) {
+      const lat0 = Math.min(...g.map(s => s.lat)) - .02, lat1 = Math.max(...g.map(s => s.lat)) + .02, ln0 = Math.min(...g.map(s => s.lng)) - .02, ln1 = Math.max(...g.map(s => s.lng)) + .02;
+      for (let z = 8; z <= 14; z++) { const x0 = lon2t(ln0, z), x1 = lon2t(ln1, z), y0 = lat2t(lat1, z), y1 = lat2t(lat0, z);
+        if ((x1 - x0 + 1) * (y1 - y0 + 1) > 400) continue;
+        for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) urls.add(tpl.replace('{z}', z).replace('{x}', x).replace('{y}', y)); }
+    }
+    for (const s of pts) for (const z of [15, 16]) { const x = lon2t(s.lng, z), y = lat2t(s.lat, z); for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) urls.add(tpl.replace('{z}', z).replace('{x}', x + dx).replace('{y}', y + dy)); }
+    const list = [...urls].slice(0, 2500), cache = await caches.open('rr-tiles'); let n = 0, fail = 0;
+    const work = async () => { while (list.length) { const u = list.pop(); try { if (!(await cache.match(u))) { const r = await fetch(u); if (r.ok) await cache.put(u, r); else fail++; } } catch (e) { fail++; } n++;
+      const b = $('#offBar'), t = $('#offTxt'); if (b) b.style.width = (n / urls.size * 100) + '%'; if (t) t.textContent = `${n} de ${Math.min(urls.size, 2500)} partes do mapa`; } };
+    await Promise.all([work(), work(), work(), work(), work(), work()]);
+    if ($('#offTxt')) { $('#offTxt').textContent = fail ? `Pronto, com ${fail} falhas. Tente de novo com internet melhor.` : 'Pronto! O mapa das regiões do roteiro abre mesmo sem internet.'; $('#mbody').insertAdjacentHTML('beforeend', `<div class="btns fill" style="margin-top:16px"><button class="btn pri" data-act="mclose">Ok</button></div>`); }
+  } catch (e) { if ($('#offTxt')) $('#offTxt').textContent = 'Não consegui baixar agora. Verifique a internet e tente de novo.'; }
+}
+
+/* ================= localização ================= */
+function locate() {
+  if (!navigator.geolocation) { toast('Localização indisponível neste aparelho'); return; }
+  if (U.pos) { flyTo(U.pos.lng, U.pos.lat, 15); }
+  if (U.watch != null) return;
+  $('#bLocate').classList.add('on');
+  U.watch = navigator.geolocation.watchPosition(p => {
+    const first = !U.pos; U.pos = { lat: p.coords.latitude, lng: p.coords.longitude };
+    if (!meMarker) { const el = document.createElement('div'); el.className = 'me'; meMarker = new maplibregl.Marker({ element: el }).setLngLat([U.pos.lng, U.pos.lat]).addTo(map); } else meMarker.setLngLat([U.pos.lng, U.pos.lat]);
+    if (first) { flyTo(U.pos.lng, U.pos.lat, 15); renderSheet(); }
+  }, err => { $('#bLocate').classList.remove('on'); U.watch = null; toast(err.code === 1 ? 'Permita o acesso à localização nas configurações' : 'Não consegui achar sua localização'); }, { enableHighAccuracy: true, maximumAge: 15000 });
+}
+
+/* ================= exemplo ================= */
+const EX = [['Rio clássico', [['Cristo Redentor', -22.9519, -43.2105, '08:00', 'turismo', 'Suba cedo pelo trem do Corcovado: menos fila e luz melhor.'], ['Escadaria Selarón', -22.9153, -43.1791, '11:00', 'turismo', ''], ['Confeitaria Colombo', -22.9050, -43.1777, '12:30', 'comida', 'Almoço no Centro.'], ['Bondinho do Pão de Açúcar', -22.9493, -43.1546, '16:00', 'mirante', 'Fique até o pôr do sol.'], ['Praia de Copacabana', -22.9711, -43.1822, '19:30', 'praia', 'Jantar no calçadão.']]],
+  ['Praias e mirantes', [['Pedra do Arpoador', -22.9887, -43.1923, '06:00', 'mirante', 'Nascer do sol.'], ['Praia de Ipanema', -22.9868, -43.2045, '09:00', 'praia', 'Posto 9.'], ['Jardim Botânico', -22.9674, -43.2245, '13:00', 'turismo', ''], ['Mirante Dona Marta', -22.9447, -43.1953, '16:30', 'mirante', ''], ['Arcos da Lapa', -22.9132, -43.1800, '20:00', 'comida', 'Samba à noite.']]],
+  ['Arraial do Cabo', [['Rodoviária Novo Rio', -22.8990, -43.2090, '06:30', 'transp', 'Ônibus para Arraial (cerca de 3h).'], ['Praia do Forno', -22.9692, -42.0108, '10:30', 'praia', 'Trilha curta a partir da Praia dos Anjos.'], ['Prainhas do Pontal do Atalaia', -22.9927, -41.9969, '13:30', 'praia', ''], ['Mirante do Pontal do Atalaia', -22.9940, -41.9925, '16:30', 'mirante', '']]]];
+function loadExample() {
+  const st = D.style; D = blank(); D.style = st; D.created = true;
+  D.trip = touch({ name: 'Rio + Arraial (exemplo)', people: ['Eu', 'Acompanhante'], budget: 2500, mode: 'car' });
+  EX.forEach((d, i) => { const id = 'd' + (i + 1); D.days.push(touch({ id, date: ymd(new Date(2027, 0, 9 + i)), title: d[0] }));
+    d[1].forEach(([name, lat, lng, time, cat, note], j) => D.stops.push(touch({ id: uid(), day: id, order: j, name, lat, lng, time, cat, note }))); });
+  [['Ingressos do Cristo', 'ingresso', 180, 0, 'd1'], ['Almoço na Colombo', 'comida', 140, 1, 'd1'], ['Ônibus para Arraial', 'transp', 190, 0, 'd3'], ['Hospedagem (3 noites)', 'hotel', 960, 1, '']].forEach(([desc, cat, amount, payer, day], k) => D.exps.push(touch({ id: uid(), desc, cat, amount, payer, split: 'both', day, at: Date.now() + k })));
+  U.view = null; U.fitted = ''; commit(); setSnap('half'); toast('Exemplo carregado. Edite à vontade.');
+}
+
+/* ================= eventos ================= */
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const a = b.dataset.act, id = b.dataset.id;
+  switch (a) {
+    case 'tab': U.tab = b.dataset.tab; U.sel = null; closePlaceSilent(); showResults(null); render(); setSnap(U.tab === 'gastos' || U.tab === 'mais' ? 'full' : U.tab === 'roteiro' ? 'half' : (U.snap === 'full' ? 'half' : U.snap)); $('#sbody').scrollTop = 0; break;
+    case 'view': U.view = id; U.sel = null; closePlaceSilent(); if (U.tab !== 'hoje' && U.tab !== 'roteiro') U.tab = 'hoje'; render(); if (U.snap === 'full') setSnap('half'); break;
+    case 'res': pickResult($('#results')._list[+b.dataset.i]); break;
+    case 'stop': openStop(id); break;
+    case 'back': U.sel = null; drawMarkers(); renderSheet(); break;
+    case 'closeplace': closePlace(); break;
+    case 'example': loadExample(); break;
+    case 'toggle': if (D.done[id]) delete D.done[id]; else D.done[id] = Date.now(); commit(); break;
+    case 'done': D.done[id] = Date.now(); commit(); toast('Boa! Próxima parada na tela.'); break;
+    case 'edit': { const s = D.stops.find(x => x.id === id); if (s) editStop(s); break; }
+    case 'addstop': editStop(newStop(id || curDay())); break;
+    case 'addplace': { const p = U.place; const s = newStop(curDay(), { name: p.name, lat: +p.lat.toFixed(6), lng: +p.lng.toFixed(6), cat: p.cat || 'outro', addr: p.sub || '' });
+      if (b.dataset.other) { editStop(s); } else { upsert('stops', s); closePlaceSilent(); U.sel = s.id; commit(); setSnap('half'); toast(`Adicionado ao Dia ${dayIdx(s.day) + 1}`); } break; }
+    case 'up': case 'down': { const s = D.stops.find(x => x.id === id); if (!s) break; const l = stopsOf(s.day), i = l.indexOf(s), j = a === 'up' ? i - 1 : i + 1; if (j < 0 || j >= l.length) break;
+      l.forEach((x, k) => x.order = k); [l[i].order, l[j].order] = [j, i]; touch(l[i]); touch(l[j]); commit(); break; }
+    case 'mode': { const d = dayOf(id); if (d) { d.mode = b.dataset.m; touch(d); commit(); } break; }
+    case 'pick': startPick(); break;
+    case 'pickcancel': endPick(); editStop(draft); break;
+    case 'pickok': { const r = map.getContainer().getBoundingClientRect(), pin = $('#pickpin').getBoundingClientRect(); const c = map.unproject([pin.left + pin.width / 2 - r.left, pin.bottom - r.top]);
+      draft.lat = +c.lat.toFixed(6); draft.lng = +c.lng.toFixed(6); draft.addr = ''; endPick(); editStop(draft);
+      const rv = await reverse(draft.lat, draft.lng); if (rv.sub) draft.addr = rv.sub; if (!draft.name && rv.name && rv.name !== 'Local marcado') draft.name = rv.name; if ($('#fStop')) { readStopKeep(); editStop(draft); } break; }
+    case 'delstop': ask('Excluir este ponto?', null, 'Excluir', () => { remove('stops', id); delete D.done[id]; U.sel = null; commit(); }); break;
+    case 'addexp': editExp({ id: uid(), day: id || (U.tab === 'hoje' ? curDay() : ''), payer: 0, split: 'both', cat: 'comida' }); break;
+    case 'editexp': { const x = D.exps.find(y => y.id === id); if (x) editExp(x); break; }
+    case 'delexp': ask('Excluir este gasto?', null, 'Excluir', () => { remove('exps', id); commit(); }); break;
+    case 'editday': editDay(id); break;
+    case 'addday': { const ds = days(), last = ds[ds.length - 1]; const nd = last && pdate(last.date) ? pdate(last.date) : new Date(); if (last && pdate(last.date)) nd.setDate(nd.getDate() + 1);
+      const d = { id: 'd' + uid(), date: ymd(nd), title: '' }; upsert('days', d); U.view = d.id; commit(); toast(`Dia ${dayIdx(d.id) + 1} criado`); break; }
+    case 'delday': ask('Excluir este dia?', 'Os pontos deste dia também serão excluídos.', 'Excluir dia', () => { stopsOf(id).forEach(s => remove('stops', s.id)); remove('days', id); U.view = null; commit(); }); break;
+    case 'trip': editTrip(); break;
+    case 'layers': $('#layers').hidden = false; renderLayers(); break;
+    case 'style': setStyle(id); $('#layers').hidden = true; render(); break;
+    case 'share': share(); break;
+    case 'sharelink': { const url = await shareUrl(); if (navigator.share) { try { await navigator.share({ title: D.trip.name, text: `Roteiro: ${D.trip.name}`, url }); mclose(); } catch (err) { } } else { try { await navigator.clipboard.writeText(url); toast('Link copiado'); } catch (err) { toast('Não consegui copiar'); } } break; }
+    case 'copylink': { const url = await shareUrl(); try { await navigator.clipboard.writeText(url); toast('Link copiado. Cole no WhatsApp.'); } catch (err) { $('#mbody').insertAdjacentHTML('beforeend', `<label class="f" style="margin-top:12px">Copie o link<textarea readonly>${esc(url)}</textarea></label>`); } break; }
+    case 'walink': { const url = await shareUrl(); location.href = 'https://wa.me/?text=' + encodeURIComponent(`Roteiro da nossa viagem (${D.trip.name}): ${url}`); break; }
+    case 'impmerge': if (U.incoming) { mergeIn(U.incoming, false); U.incoming = null; mclose(); toast('Roteiro atualizado'); } break;
+    case 'impreplace': if (U.incoming) { mergeIn(U.incoming, true); U.incoming = null; mclose(); toast('Roteiro substituído'); } break;
+    case 'install':
+      if (standalone()) { toast('O app já está instalado'); break; }
+      if (U.deferred) { U.deferred.prompt(); const r = await U.deferred.userChoice; U.deferred = null; if (r.outcome === 'accepted') toast('Instalando…'); break; }
+      modal(`<h2>Instalar no celular</h2>${isIOS ? `<ol style="margin:0 0 16px;padding-left:20px;line-height:1.9"><li>Abra este endereço no <b>Safari</b></li><li>Toque em <b>Compartilhar</b> (quadrado com seta para cima)</li><li>Escolha <b>Adicionar à Tela de Início</b></li><li>Toque em <b>Adicionar</b></li></ol>` : `<ol style="margin:0 0 16px;padding-left:20px;line-height:1.9"><li>Abra este endereço no <b>Chrome</b></li><li>Toque no menu <b>⋮</b> no canto superior</li><li>Escolha <b>Instalar app</b> ou <b>Adicionar à tela inicial</b></li></ol>`}<p class="tiny mut" style="margin:0 0 14px">Depois é só abrir pelo ícone “Roteiro Rio”. Funciona em tela cheia e sem internet para o que já foi aberto.</p><div class="btns fill"><button class="btn pri" data-act="mclose">Entendi</button></div>`); break;
+    case 'offline': saveOffline(); break;
+    case 'export': { const blob = new Blob([JSON.stringify({ ...D, done: undefined }, null, 1)], { type: 'application/json' }); const aEl = document.createElement('a'); aEl.href = URL.createObjectURL(blob); aEl.download = `roteiro-${ymd(new Date())}.json`; document.body.appendChild(aEl); aEl.click(); aEl.remove(); setTimeout(() => URL.revokeObjectURL(aEl.href), 4000); break; }
+    case 'wipe': ask('Apagar a viagem deste aparelho?', 'Dias, pontos e gastos serão removidos daqui. Se quiser, baixe uma cópia antes.', 'Apagar', () => { const st = D.style; D = blank(); D.style = st; U.view = null; U.sel = null; U.fitted = ''; U.tab = 'hoje'; commit(); }); break;
+    case 'confirm': { const cb = confirmCb; confirmCb = null; mclose(); if (cb) cb(); break; }
+    case 'mclose': mclose(); break;
+  }
+});
+function readStopKeep() { const f = $('#fStop'); if (!f) return; const nm = f.sname.value.trim(); if (nm) draft.name = nm; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
+function openStop(id) { const s = D.stops.find(x => x.id === id); if (!s) return; closePlaceSilent(); U.sel = id; if (U.view !== 'all' && s.day !== curDay()) U.view = s.day; render(); if (U.snap === 'full') setSnap('half'); else if (U.snap === 'peek') setSnap('half'); if (hasLL(s)) flyTo(s.lng, s.lat, 14); }
+document.addEventListener('submit', e => {
+  e.preventDefault(); const f = e.target, fid = f.getAttribute('id');
+  if (fid === 'fNew') { const n = Math.max(1, Math.min(30, +f.n.value || 1)), s0 = pdate(f.start.value) || new Date(); const st = D.style; D = blank(); D.style = st; D.created = true;
+    D.trip = touch({ name: f.tname.value.trim() || 'Minha viagem', people: [f.p0.value.trim() || 'Eu', f.p1.value.trim() || 'Acompanhante'], budget: 0, mode: 'car' });
+    for (let i = 0; i < n; i++) { const d = new Date(s0); d.setDate(d.getDate() + i); D.days.push(touch({ id: 'd' + uid() + i, date: ymd(d), title: '' })); }
+    U.view = null; commit(); setSnap('half'); toast('Viagem criada! Busque um lugar para começar.'); return; }
+  if (fid === 'fStop') { readStop(); if (!draft.name) { toast('Dê um nome ao ponto'); return; }
+    const old = D.stops.find(x => x.id === draft.id); if (old && old.day !== draft.day) { const l = stopsOf(draft.day); draft.order = l.length ? Math.max(...l.map(s => s.order || 0)) + 1 : 0; }
+    const s = { ...draft }; if (!hasLL(s)) { delete s.lat; delete s.lng; } upsert('stops', s); mclose(); commit(); toast(hasLL(s) ? 'Ponto salvo' : 'Ponto salvo. Falta escolher o local no mapa.'); return; }
+  if (fid === 'fExp') { const amount = money(f.amount.value); if (!(amount > 0)) { toast('Informe um valor'); return; } const old = D.exps.find(y => y.id === f.xid.value);
+    upsert('exps', { id: f.xid.value, desc: f.desc.value.trim(), amount, cat: f.cat.value, payer: +f.payer.value, split: f.split.value, day: f.day.value, at: old?.at || Date.now() }); mclose(); commit(); toast('Gasto salvo'); return; }
+  if (fid === 'fDay') { const d = dayOf(f.xid.value); if (d) { d.title = f.title.value.trim(); d.date = f.date.value; touch(d); } mclose(); commit(); return; }
+  if (fid === 'fTrip') { D.trip = touch({ ...D.trip, name: f.tname.value.trim() || D.trip.name, people: [f.p0.value.trim() || 'Eu', f.p1.value.trim() || 'Acompanhante'], budget: money(f.budget.value) }); mclose(); commit(); return; }
+});
+document.addEventListener('change', async e => {
+  if (e.target.id !== 'importFile' || !e.target.files[0]) return;
+  try { const o = sanitize(JSON.parse(await e.target.files[0].text())); U.incoming = o;
+    modal(`<h2>Restaurar cópia</h2><p class="mut" style="margin:-6px 0 14px">${esc(o.trip.name)} · ${o.days.length} dias · ${o.stops.length} pontos</p><div class="btns fill">${D.created ? '<button class="btn line" data-act="impmerge">Juntar</button>' : ''}<button class="btn pri" data-act="impreplace">Restaurar</button></div>`);
+  } catch (err) { toast('Arquivo inválido'); }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('#modal').hidden) mclose(); else if (!$('#results').hidden) showResults(null); else if (!$('#layers').hidden) $('#layers').hidden = true; } });
+$('#bLayers').addEventListener('click', () => { const L = $('#layers'); L.hidden = !L.hidden; renderLayers(); });
+$('#bFit').addEventListener('click', () => { closePlaceSilent(); fitView(); });
+$('#bLocate').addEventListener('click', locate);
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); U.deferred = e; });
+addEventListener('online', () => drawRoutes());
+
+/* ================= início ================= */
+initMap();
+requestAnimationFrame(() => { setSnap(D.created ? 'half' : 'full'); render(); checkIncoming(); });
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+})();
