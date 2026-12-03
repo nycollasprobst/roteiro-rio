@@ -1,5 +1,5 @@
 // Roteiro Rio — service worker: app abre sem internet e guarda os mapas já vistos.
-const VERSION = 'rr-v1';
+const VERSION = 'rr-v2';
 const APP = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 const TILE_HOSTS = ['tiles.openfreemap.org', 'server.arcgisonline.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 const MAX_TILES = 6000;
@@ -35,13 +35,12 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // arquivos do app: responde do cache e atualiza em segundo plano
+  // arquivos do app: rede primeiro (atualizações chegam na hora), cache quando estiver sem internet
   if (url.origin === location.origin) {
     e.respondWith(caches.open(VERSION).then(async c => {
       const key = req.mode === 'navigate' ? 'index.html' : req;
-      const hit = await c.match(key, { ignoreSearch: req.mode === 'navigate' });
-      const net = fetch(req).then(r => { if (r.ok) c.put(key, r.clone()); return r; }).catch(() => null);
-      return hit || (await net) || (await c.match('index.html'));
+      try { const r = await fetch(req, { cache: 'no-cache' }); if (r.ok) c.put(key, r.clone()); return r; }
+      catch (err) { return (await c.match(key, { ignoreSearch: req.mode === 'navigate' })) || (await c.match('index.html')); }
     }));
   }
   // busca, rotas e geocodificação: sempre pela rede
