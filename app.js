@@ -300,8 +300,8 @@ function pickResult(x) { showResults(null); $('#q').blur(); showPlace(x); }
 function showPlace(p) {
   U.place = p; U.sel = null;
   if (dropMarker) dropMarker.remove();
-  const el = document.createElement('div'); el.innerHTML = '<div class="drop"></div>';
-  dropMarker = new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([p.lng, p.lat]).addTo(map);
+  const el = document.createElement('div'); el.className = 'balloon'; el.innerHTML = '<div class="drop"></div>';
+  dropMarker = new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -6] }).setLngLat([p.lng, p.lat]).addTo(map);
   setSnap('peek'); renderSheet(); flyTo(p.lng, p.lat, 14.5); drawMarkers();
 }
 function closePlace() { U.place = null; if (dropMarker) { dropMarker.remove(); dropMarker = null; } renderSheet(); }
@@ -495,8 +495,9 @@ function renderLayers() {
 }
 
 /* ================= edição (modais) ================= */
-const modal = html => { $('#mbody').innerHTML = html; $('#modal').hidden = false; };
-const mclose = () => { $('#modal').hidden = true; $('#mbody').innerHTML = ''; };
+const killPreview = () => { if (prevMap) { try { prevMap.remove(); } catch (e) { } prevMap = null; } };
+const modal = html => { killPreview(); $('#mbody').innerHTML = html; $('#modal').hidden = false; };
+const mclose = () => { killPreview(); $('#modal').hidden = true; $('#mbody').innerHTML = ''; };
 let confirmCb = null;
 const ask = (t, sub, ok, cb) => { confirmCb = cb; modal(`<h2>${esc(t)}</h2>${sub ? `<p class="mut" style="margin:-6px 0 16px">${esc(sub)}</p>` : ''}<div class="btns fill"><button class="btn line" data-act="mclose">Cancelar</button><button class="btn acc" data-act="confirm">${esc(ok)}</button></div>`); };
 let draft = null;
@@ -505,27 +506,42 @@ function editStop(s) {
   const isNew = !D.stops.some(x => x.id === s.id);
   modal(`<h2>${isNew ? 'Novo ponto' : 'Editar ponto'}</h2><form id="fStop">
   <div class="f">Onde fica?<div class="acw">${ico('search', 'sm')}<input id="locq" class="acq" data-k="stop" type="search" autocomplete="off" enterkeyhint="search" placeholder="${hasLL(draft) ? 'Buscar outro local' : 'Ex.: AquaRio, Praia de Botafogo 300'}" aria-label="Buscar o local pelo nome ou endereço"></div><div class="ac" id="ac" hidden></div></div>
-  <div class="locrow"><span style="color:${hasLL(draft) ? 'var(--ok)' : 'var(--mut)'}">${ico(hasLL(draft) ? 'check' : 'pin')}</span><span class="tx"><b>${hasLL(draft) ? 'Local encontrado' : 'Digite o nome acima'}</b><span class="mut">${hasLL(draft) ? esc(draft.addr || `${draft.lat.toFixed(5)}, ${draft.lng.toFixed(5)}`) : 'O app acha o local sozinho. Se preferir, marque no mapa.'}</span></span><button type="button" class="btn line sm" data-act="pick">${hasLL(draft) ? 'Ajustar' : 'No mapa'}</button></div>
+  ${previewBox(draft)}<div class="locrow"><span style="color:${hasLL(draft) ? 'var(--ok)' : 'var(--mut)'}">${ico(hasLL(draft) ? 'check' : 'pin')}</span><span class="tx"><b>${hasLL(draft) ? 'Local encontrado' : 'Digite o nome acima'}</b><span class="mut">${hasLL(draft) ? esc(draft.addr || `${draft.lat.toFixed(5)}, ${draft.lng.toFixed(5)}`) : 'O app acha o local sozinho. Se preferir, marque no mapa.'}</span></span><button type="button" class="btn line sm" data-act="pick">${hasLL(draft) ? 'Ajustar' : 'No mapa'}</button></div>
   <label class="f">Nome no roteiro<input name="sname" required maxlength="80" value="${esc(draft.name || '')}" placeholder="Preenchido ao escolher o local; pode mudar"></label>
   ${(() => { const l = stopsOf(draft.day), idx = l.findIndex(x => x.id === draft.id), tot = idx >= 0 ? l.length : l.length + 1, cur = draft._pos || (idx >= 0 ? idx + 1 : tot);
-    return `<div class="g3"><label class="f">Dia<select name="day">${days().map((x, i) => `<option value="${esc(x.id)}" ${x.id === draft.day ? 'selected' : ''}>Dia ${i + 1}</option>`).join('')}</select></label><label class="f">Ordem<select name="pos">${Array.from({ length: tot }, (_, k) => `<option value="${k + 1}" ${k + 1 === cur ? 'selected' : ''}>${k + 1}º ponto</option>`).join('')}</select></label><label class="f">Horário<input type="time" name="time" value="${esc(draft.time || '')}"></label></div>`; })()}
+    return `<div class="g3"><label class="f">Dia<select name="day">${days().map((x, i) => `<option value="${esc(x.id)}" ${x.id === draft.day ? 'selected' : ''}>Dia ${i + 1}</option>`).join('')}</select></label><label class="f">Ordem<select name="pos">${Array.from({ length: tot }, (_, k) => `<option value="${k + 1}" ${k + 1 === cur ? 'selected' : ''}>${k + 1}º</option>`).join('')}</select></label><label class="f">Horário<input type="time" name="time" value="${esc(draft.time || '')}"></label></div>`; })()}
   <label class="f">Tipo<select name="cat">${Object.entries(CATS).map(([k, v]) => `<option value="${k}" ${k === (draft.cat || 'turismo') ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
   <label class="f">Anotações<textarea name="note" maxlength="500" placeholder="Ingresso, horário de funcionamento, dica…">${esc(draft.note || '')}</textarea></label>
   <div class="btns fill">${isNew ? '' : `<button type="button" class="btn line" data-act="delstop" data-id="${esc(draft.id)}">${ico('trash', 'sm')}Excluir</button>`}<button class="btn pri">Salvar</button></div></form>`);
+  mountPreview(draft);
   if (isNew && !hasLL(draft)) setTimeout(() => $('#locq')?.focus(), 80);
 }
 function readStop() { const f = $('#fStop'); if (!f) return; draft.name = f.sname.value.trim(); draft._pos = +f.pos.value || 0; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
 function newStop(day, extra = {}) { const l = stopsOf(day); return { id: uid(), day, order: l.length ? Math.max(...l.map(s => s.order || 0)) + 1 : 0, name: '', cat: 'turismo', time: '', note: '', ...extra }; }
+// mini mapa com balão para conferir (e ajustar arrastando) o local escolhido
+let prevMap = null;
+function mountPreview(obj) {
+  if (prevMap) { try { prevMap.remove(); } catch (e) { } prevMap = null; }
+  const el = $('#prevMap'); if (!el || !hasLL(obj) || !window.maplibregl) return;
+  prevMap = new maplibregl.Map({ container: el, style: STYLE[D.style] || STYLE.padrao, center: [obj.lng, obj.lat], zoom: 16.3, attributionControl: false, dragRotate: false, pitchWithRotate: false, cooperativeGestures: false });
+  prevMap.touchZoomRotate.disableRotation();
+  const pin = document.createElement('div'); pin.className = 'balloon'; pin.innerHTML = '<div class="drop"></div>';
+  const mk = new maplibregl.Marker({ element: pin, anchor: 'bottom', offset: [0, -6], draggable: true }).setLngLat([obj.lng, obj.lat]).addTo(prevMap);
+  mk.on('dragend', () => { const p = mk.getLngLat(); obj.lat = +p.lat.toFixed(6); obj.lng = +p.lng.toFixed(6); obj.addr = ''; const t = $('#prevTip'); if (t) t.textContent = 'Posição ajustada'; });
+  setTimeout(() => prevMap && prevMap.resize(), 300);
+}
+const previewBox = o => hasLL(o) ? `<div class="prev"><div id="prevMap" aria-label="Mapa com o local escolhido"></div><span class="prevtip" id="prevTip">${ico('pin', 'sm')}Confira o balão. Arraste para ajustar</span></div>` : '';
 let draftStay = null;
 function editStay(h) {
   draftStay = { ...h }; const isNew = !stays().some(x => x.id === h.id);
   modal(`<h2>${isNew ? 'Hospedagem' : 'Editar hospedagem'}</h2><form id="fStay"><input type="hidden" name="xid" value="${esc(draftStay.id)}">
   <div class="f">Onde vocês vão ficar?<div class="acw">${ico('search', 'sm')}<input class="acq" data-k="stay" type="search" autocomplete="off" enterkeyhint="search" placeholder="Hotel, pousada ou endereço do Airbnb"></div><div class="ac" hidden></div></div>
-  <div class="locrow"><span style="color:${hasLL(draftStay) ? 'var(--ok)' : 'var(--mut)'}">${ico(hasLL(draftStay) ? 'check' : 'home')}</span><span class="tx"><b>${hasLL(draftStay) ? 'Local encontrado' : 'Busque acima'}</b><span class="mut">${hasLL(draftStay) ? esc(draftStay.addr || `${draftStay.lat.toFixed(5)}, ${draftStay.lng.toFixed(5)}`) : 'Ex.: Rua Barata Ribeiro 200, Copacabana'}</span></span></div>
+  ${previewBox(draftStay)}<div class="locrow"><span style="color:${hasLL(draftStay) ? 'var(--ok)' : 'var(--mut)'}">${ico(hasLL(draftStay) ? 'check' : 'home')}</span><span class="tx"><b>${hasLL(draftStay) ? 'Local encontrado' : 'Busque acima'}</b><span class="mut">${hasLL(draftStay) ? esc(draftStay.addr || `${draftStay.lat.toFixed(5)}, ${draftStay.lng.toFixed(5)}`) : 'Ex.: Rua Barata Ribeiro 200, Copacabana'}</span></span></div>
   <label class="f">Nome<input name="hname" maxlength="60" required value="${esc(draftStay.name || '')}" placeholder="Ex.: Hotel em Copacabana"></label>
   <div class="g2"><label class="f">De (opcional)<input type="date" name="from" value="${esc(draftStay.from || '')}"></label><label class="f">Até (opcional)<input type="date" name="to" value="${esc(draftStay.to || '')}"></label></div>
   <p class="tiny mut" style="margin:-4px 0 14px">Sem datas, vale para a viagem toda. Vai trocar de hotel no meio? Adicione outra hospedagem com as datas.</p>
   <div class="btns fill">${isNew ? '' : `<button type="button" class="btn line" data-act="delstay" data-id="${esc(draftStay.id)}">${ico('trash', 'sm')}Excluir</button>`}<button class="btn pri">Salvar</button></div></form>`);
+  mountPreview(draftStay);
   if (isNew && !hasLL(draftStay)) setTimeout(() => $('#fStay .acq')?.focus(), 80);
 }
 function readStayKeep() { const f = $('#fStay'); if (!f) return; const nm = f.hname.value.trim(); if (nm) draftStay.name = nm; draftStay.from = f.from.value; draftStay.to = f.to.value; }
