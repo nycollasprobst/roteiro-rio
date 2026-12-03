@@ -467,7 +467,7 @@ function renderMais() {
   h += `</div>`;
   if (D.created) h += `<div class="sec"><h3>Viagem</h3></div><div class="list"><button class="li" data-act="trip"><span class="lic">${ico('gear')}</span><span><b>Nome, pessoas e orçamento</b><small>${esc(people().join(' e '))}${D.trip.budget ? ' · ' + brl(D.trip.budget) : ''}</small></span>${ico('chev', 'chev')}</button>
     <button class="li" data-act="stays"><span class="lic">${ico('home')}</span><span><b>Hospedagem</b><small>${stays().length ? esc(stays().map(h => h.name).join(' · ')) : 'Onde vocês vão ficar'}</small></span>${ico('chev', 'chev')}</button>
-    <button class="li" data-act="layers"><span class="lic">${ico('layers')}</span><span><b>Tipo de mapa</b><small>${STYLE_NAMES[D.style] || 'Padrão'}</small></span>${ico('chev', 'chev')}</button></div>`;
+    <div class="li" style="flex-wrap:wrap;cursor:default"><span class="lic">${ico('layers')}</span><span><b>Tipo de mapa</b><small>Toque para trocar: muda na hora</small></span><div class="layerrow">${layerTiles()}</div></div></div>`;
   h += `<div class="sec"><h3>Dados</h3></div><div class="list">${D.created ? `<button class="li" data-act="export"><span class="lic">${ico('download')}</span><span><b>Baixar cópia de segurança</b><small>Arquivo com todo o roteiro e gastos</small></span>${ico('chev', 'chev')}</button>` : ''}
     <label class="li" style="cursor:pointer"><span class="lic">${ico('upload')}</span><span><b>Restaurar de um arquivo</b><small>Abre uma cópia de segurança</small></span><input type="file" id="importFile" accept="application/json,.json" hidden></label>
     ${D.created ? `<button class="li" data-act="wipe"><span class="lic" style="background:#fff1ef;color:var(--acc)">${ico('trash')}</span><span><b>Apagar viagem deste aparelho</b><small>Não afeta o celular da outra pessoa</small></span></button>` : ''}</div>
@@ -517,10 +517,9 @@ function render() {
   const key = U.view + '|' + visibleDays().map(id => stopsOf(id).filter(hasLL).map(s => s.id + s.lat + s.lng).join()).join('/');
   if (map && key !== U.fitted && !U.place && !U.pick) { U.fitted = key; fitView(); }
 }
-function renderLayers() {
-  const L = $('#layers'), prev = { padrao: 'linear-gradient(135deg,#f2efe9 0 50%,#aad3df 50%)', claro: 'linear-gradient(135deg,#fafafa 0 50%,#d4dadc 50%)', sat: 'linear-gradient(135deg,#3d5a3c 0 50%,#1e4a63 50%)' };
-  L.innerHTML = Object.keys(STYLE_NAMES).map(k => `<button class="layer${D.style === k ? ' on' : ''}" data-act="style" data-id="${k}"><span style="background:${prev[k]}"></span>${STYLE_NAMES[k]}</button>`).join('');
-}
+const LAYER_PREV = { padrao: 'linear-gradient(135deg,#f2efe9 0 50%,#aad3df 50%)', claro: 'linear-gradient(135deg,#fafafa 0 50%,#d4dadc 50%)', sat: 'linear-gradient(135deg,#3d5a3c 0 50%,#1e4a63 50%)' };
+const layerTiles = () => Object.keys(STYLE_NAMES).map(k => `<button class="layer${D.style === k ? ' on' : ''}" data-act="style" data-id="${k}" aria-pressed="${D.style === k}"><span style="background:${LAYER_PREV[k]}"></span>${STYLE_NAMES[k]}</button>`).join('');
+function renderLayers() { $('#layers').innerHTML = layerTiles(); }
 
 /* ================= edição (modais) ================= */
 const killPreview = () => { if (prevMap) { try { prevMap.remove(); } catch (e) { } prevMap = null; } };
@@ -767,7 +766,7 @@ document.addEventListener('click', async e => {
     case 'delday': ask('Excluir este dia?', 'Os pontos deste dia também serão excluídos.', 'Excluir dia', () => { stopsOf(id).forEach(s => remove('stops', s.id)); remove('days', id); U.view = null; commit(); }); break;
     case 'trip': editTrip(); break;
     case 'layers': $('#layers').hidden = false; renderLayers(); break;
-    case 'style': setStyle(id); $('#layers').hidden = true; render(); break;
+    case 'style': setStyle(id); $('#layers').hidden = true; render(); if (U.tab === 'mais' && U.snap === 'full') setSnap('half'); toast('Mapa: ' + STYLE_NAMES[id]); break;
     case 'share': share(); break;
     case 'sharelink': { const url = await shareUrl(); if (navigator.share) { try { await navigator.share({ title: D.trip.name, text: `Roteiro: ${D.trip.name}`, url }); mclose(); } catch (err) { } } else { try { await navigator.clipboard.writeText(url); toast('Link copiado'); } catch (err) { toast('Não consegui copiar'); } } break; }
     case 'copylink': { const url = await shareUrl(); try { await navigator.clipboard.writeText(url); toast('Link copiado. Cole no WhatsApp.'); } catch (err) { $('#mbody').insertAdjacentHTML('beforeend', `<label class="f" style="margin-top:12px">Copie o link<textarea readonly>${esc(url)}</textarea></label>`); } break; }
