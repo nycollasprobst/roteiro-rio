@@ -28,7 +28,7 @@ const inRJ = (lat, lng) => lat > RJ_BBOX[1] && lat < RJ_BBOX[3] && lng > RJ_BBOX
 
 /* ================= dados (no aparelho) ================= */
 const LS = 'roteiro-rio-v2';
-const blank = () => ({ v: 2, trip: { name: 'Minha viagem', people: ['Eu', 'Acompanhante'], budget: 0, mode: 'car', u: 0 }, days: [], stops: [], exps: [], stays: [], at: null, del: {}, done: {}, style: 'padrao', created: false });
+const blank = () => ({ v: 2, trip: { name: 'Minha viagem', people: ['Eu', 'Acompanhante'], budget: 0, mode: 'foot', u: 0 }, days: [], stops: [], exps: [], stays: [], at: null, modeV: 2, del: {}, done: {}, style: 'padrao', created: false });
 let D = (() => { try { const o = JSON.parse(localStorage.getItem(LS)); if (o && o.v === 2) return Object.assign(blank(), o); } catch (e) { } return blank(); })();
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(D)); } catch (e) { toast('Sem espaço para salvar no aparelho'); } };
 const commit = () => { save(); render(); };
@@ -39,7 +39,9 @@ const dcol = id => COLORS[Math.max(0, dayIdx(id)) % COLORS.length];
 const stopsOf = id => D.stops.filter(s => s.day === id).sort((a, b) => (a.order - b.order) || String(a.time || '').localeCompare(String(b.time || '')));
 const isDone = id => !!D.done[id];
 const people = () => D.trip.people || ['Eu', 'Acompanhante'];
-const modeOf = id => (dayOf(id) || {}).mode || D.trip.mode || 'car';
+// um modo para a viagem toda: a pé (padrão) ou carro — vale para o trajeto no mapa e para os links do Google Maps
+const modeOf = () => D.trip.mode === 'car' ? 'car' : 'foot';
+if (D.modeV !== 2) { D.trip.mode = 'foot'; D.modeV = 2; }
 const touch = o => { o.u = Date.now(); return o; };
 const stays = () => D.stays || (D.stays = []);
 // hospedagem válida para um dia (pelas datas; sem datas vale para a viagem toda)
@@ -340,6 +342,10 @@ function header() {
   const n = (D.trip.name || 'R').trim(); $('#avatar').textContent = (n[0] || 'R').toUpperCase();
   document.title = D.created ? D.trip.name + ' · Roteiro' : 'Roteiro Rio';
 }
+function modeSwitch() {
+  const w = $('#modesw'); w.hidden = !D.created || !D.stops.some(hasLL);
+  w.querySelectorAll('button').forEach(b => { const on = b.dataset.m === modeOf(); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+}
 function chips() {
   const C = $('#chips');
   if (!D.created || !days().length) { C.innerHTML = ''; return; }
@@ -403,7 +409,7 @@ function renderRoteiro() {
     const tot = Object.values(legs).reduce((a, l) => [a[0] + l[0], a[1] + l[1]], [0, 0]);
     return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}${list.length > 1 ? ' · ' + fmtMin(tot[0]) + ' em deslocamento' : ''}</small></div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
     <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(s.time || 'sem horário')} · ${esc(CATS[s.cat]?.[0] || '')}${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small></button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
-    <div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button><span class="seg" role="group" aria-label="Como se deslocar"><button class="${m === 'car' ? 'on' : ''}" data-act="mode" data-id="${esc(d.id)}" data-m="car">${ico('car', 'sm')}Carro</button><button class="${m === 'foot' ? 'on' : ''}" data-act="mode" data-id="${esc(d.id)}" data-m="foot">${ico('walk', 'sm')}A pé</button><button class="${m === 'transit' ? 'on' : ''}" data-act="mode" data-id="${esc(d.id)}" data-m="transit">${ico('bus', 'sm')}Ônibus/metrô</button></span>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
+    <div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
   }).join('');
   h += `<div class="btns fill"><button class="btn line" data-act="addday">${ico('plus')}Adicionar dia</button></div>`;
   return h;
@@ -484,7 +490,7 @@ function renderSheet() {
   b.scrollTop = key === U.lastCard ? st : 0; U.lastCard = key;
 }
 function render() {
-  header(); chips(); renderSheet(); drawMarkers(); drawStays(); drawRoutes();
+  header(); chips(); modeSwitch(); renderSheet(); drawMarkers(); drawStays(); drawRoutes();
   document.querySelectorAll('.nav button').forEach(x => x.classList.toggle('on', x.dataset.tab === U.tab));
   const key = U.view + '|' + visibleDays().map(id => stopsOf(id).filter(hasLL).map(s => s.id + s.lat + s.lng).join()).join('/');
   if (map && key !== U.fitted && !U.place && !U.pick) { U.fitted = key; fitView(); }
@@ -577,12 +583,12 @@ const money = v => { v = String(v || '').trim().replace(/\s|R\$/g, ''); if (/,\d
 /* ================= escolher no mapa ================= */
 function startPick() {
   readStop(); mclose(); U.pick = true; closePlaceSilent();
-  $('#pickpin').hidden = false; $('#pickbar').hidden = false; $('.top').style.visibility = 'hidden';
+  $('#pickpin').hidden = false; $('#pickbar').hidden = false; $('.top').style.visibility = 'hidden'; $('#modesw').style.visibility = 'hidden';
   sheet.style.visibility = 'hidden'; document.documentElement.style.setProperty('--sheetH', 'calc(150px + var(--navH))');
   if (hasLL(draft)) map.jumpTo({ center: [draft.lng, draft.lat], zoom: Math.max(map.getZoom(), 16), padding: { top: 0, bottom: 0, left: 0, right: 0 } });
   else { const p = stopsOf(draft.day).filter(hasLL).pop(); map.jumpTo({ center: p ? [p.lng, p.lat] : map.getCenter(), zoom: Math.max(map.getZoom(), 14), padding: { top: 0, bottom: 0, left: 0, right: 0 } }); }
 }
-function endPick() { U.pick = null; $('#pickpin').hidden = true; $('#pickbar').hidden = true; $('.top').style.visibility = ''; sheet.style.visibility = ''; setSnap(U.snap); }
+function endPick() { U.pick = null; $('#pickpin').hidden = true; $('#pickbar').hidden = true; $('.top').style.visibility = ''; $('#modesw').style.visibility = ''; sheet.style.visibility = ''; setSnap(U.snap); }
 function closePlaceSilent() { U.place = null; if (dropMarker) { dropMarker.remove(); dropMarker = null; } }
 
 /* ================= compartilhar por link ================= */
@@ -605,7 +611,7 @@ function sanitize(o) {
   const t = o.t || o.trip || {};
   const cleanStop = s => ({ id: str(s.id, 40), day: str(s.day, 40), order: num(s.order), name: str(s.name, 80), cat: CATS[s.cat] ? s.cat : 'outro', time: /^\d\d:\d\d$/.test(s.time) ? s.time : '', note: str(s.note, 500), lat: Number.isFinite(+s.lat) && s.lat !== null ? +s.lat : undefined, lng: Number.isFinite(+s.lng) && s.lng !== null ? +s.lng : undefined, addr: str(s.addr, 160), u: num(s.u) });
   return {
-    trip: { name: str(t.name, 60) || 'Viagem', people: [str(t.people?.[0], 24) || 'Eu', str(t.people?.[1], 24) || 'Acompanhante'], budget: num(t.budget), mode: t.mode === 'foot' ? 'foot' : 'car', u: num(t.u) },
+    trip: { name: str(t.name, 60) || 'Viagem', people: [str(t.people?.[0], 24) || 'Eu', str(t.people?.[1], 24) || 'Acompanhante'], budget: num(t.budget), mode: t.mode === 'car' ? 'car' : 'foot', u: num(t.u) },
     days: (o.d || o.days || []).filter(d => d && d.id).map(d => ({ id: str(d.id, 40), date: pdate(d.date) ? d.date : '', title: str(d.title, 50), mode: d.mode === 'foot' ? 'foot' : d.mode === 'car' ? 'car' : undefined, u: num(d.u) })),
     stops: (o.s || o.stops || []).filter(s => s && s.id).map(cleanStop).map(s => { if (!(hasLL(s))) { delete s.lat; delete s.lng; } return s; }),
     exps: (o.e || o.exps) ? (o.e || o.exps).filter(x => x && x.id).map(x => ({ id: str(x.id, 40), desc: str(x.desc, 60), amount: Math.round(num(x.amount) * 100) / 100, cat: ECATS[x.cat] ? x.cat : 'outro', payer: x.payer === 1 ? 1 : 0, split: ['p0', 'p1'].includes(x.split) ? x.split : 'both', day: str(x.day, 40), at: num(x.at), u: num(x.u) })) : null,
@@ -686,7 +692,7 @@ const EX = [['Centro e Pão de Açúcar', [['AquaRio', -22.8935, -43.1924, '09:0
   ['Arraial do Cabo', [['Rodoviária Novo Rio', -22.8990, -43.2090, '06:30', 'transp', 'Ônibus para Arraial (cerca de 3h).'], ['Praia do Forno', -22.9692, -42.0108, '10:30', 'praia', 'Trilha curta a partir da Praia dos Anjos.'], ['Prainhas do Pontal do Atalaia', -22.9927, -41.9969, '13:30', 'praia', ''], ['Mirante do Pontal do Atalaia', -22.9940, -41.9925, '16:30', 'mirante', '']]]];
 function loadExample() {
   const st = D.style; D = blank(); D.style = st; D.created = true;
-  D.trip = touch({ name: 'Rio + Arraial (exemplo)', people: ['Eu', 'Acompanhante'], budget: 2500, mode: 'car' });
+  D.trip = touch({ name: 'Rio + Arraial (exemplo)', people: ['Eu', 'Acompanhante'], budget: 2500, mode: 'foot' });
   EX.forEach((d, i) => { const id = 'd' + (i + 1); D.days.push(touch({ id, date: ymd(new Date(2027, 0, 9 + i)), title: d[0] }));
     d[1].forEach(([name, lat, lng, time, cat, note], j) => D.stops.push(touch({ id: uid(), day: id, order: j, name, lat, lng, time, cat, note }))); });
   D.stays.push(touch({ id: uid(), name: 'Hotel em Copacabana', lat: -22.9672, lng: -43.1789, addr: 'Av. Atlântica · Copacabana · Rio de Janeiro', from: ymd(new Date(2027, 0, 9)), to: ymd(new Date(2027, 0, 10)) }), touch({ id: uid(), name: 'Pousada na Praia dos Anjos', lat: -22.9727, lng: -42.0233, addr: 'Praia dos Anjos · Arraial do Cabo', from: ymd(new Date(2027, 0, 11)), to: '' }));
@@ -722,7 +728,7 @@ document.addEventListener('click', async e => {
       if (b.dataset.other) { editStop(s); } else { upsert('stops', s); closePlaceSilent(); U.sel = s.id; commit(); setSnap('half'); toast(`Adicionado ao Dia ${dayIdx(s.day) + 1}`); } break; }
     case 'up': case 'down': { const s = D.stops.find(x => x.id === id); if (!s) break; const l = stopsOf(s.day), i = l.indexOf(s), j = a === 'up' ? i - 1 : i + 1; if (j < 0 || j >= l.length) break;
       l.forEach((x, k) => x.order = k); [l[i].order, l[j].order] = [j, i]; touch(l[i]); touch(l[j]); commit(); break; }
-    case 'mode': { const d = dayOf(id); if (d) { d.mode = b.dataset.m; touch(d); commit(); } break; }
+    case 'mode': if (D.trip.mode !== b.dataset.m) { D.trip.mode = b.dataset.m; touch(D.trip); commit(); toast(b.dataset.m === 'car' ? 'Trajetos de carro' : 'Trajetos a pé'); } break;
     case 'pick': startPick(); break;
     case 'acpick': { const l = b.closest('.ac')?._list; if (l && l[+b.dataset.i]) pickAny(b.dataset.k || 'stop', l[+b.dataset.i]); break; }
     case 'pickcancel': endPick(); editStop(draft); break;
@@ -762,7 +768,7 @@ function openStop(id) { const s = D.stops.find(x => x.id === id); if (!s) return
 document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target, fid = f.getAttribute('id');
   if (fid === 'fNew') { const n = Math.max(1, Math.min(30, +f.n.value || 1)), s0 = pdate(f.start.value) || new Date(); const st = D.style; D = blank(); D.style = st; D.created = true;
-    D.trip = touch({ name: f.tname.value.trim() || 'Minha viagem', people: [f.p0.value.trim() || 'Eu', f.p1.value.trim() || 'Acompanhante'], budget: 0, mode: 'car' });
+    D.trip = touch({ name: f.tname.value.trim() || 'Minha viagem', people: [f.p0.value.trim() || 'Eu', f.p1.value.trim() || 'Acompanhante'], budget: 0, mode: 'foot' });
     for (let i = 0; i < n; i++) { const d = new Date(s0); d.setDate(d.getDate() + i); D.days.push(touch({ id: 'd' + uid() + i, date: ymd(d), title: '' })); }
     if (U.newStay) { const x = U.newStay; D.stays.push(touch({ id: uid(), name: x.name, lat: +x.lat.toFixed(6), lng: +x.lng.toFixed(6), addr: x.sub || '', from: '', to: '' })); U.newStay = null; }
     U.view = null; commit(); setSnap('half'); toast('Viagem criada! Busque um lugar para começar.'); return; }
