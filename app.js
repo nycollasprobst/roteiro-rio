@@ -352,6 +352,7 @@ function chips() {
   const cd = curDay();
   C.innerHTML = `<button class="chip${U.view === 'all' ? ' on' : ''}" data-act="view" data-id="all">Todos os dias</button>` +
     days().map((d, i) => `<button class="chip${U.view !== 'all' && cd === d.id ? ' on' : ''}" style="--c:${dcol(d.id)}" data-act="view" data-id="${esc(d.id)}"><i></i>Dia ${i + 1}<span style="opacity:.75;font-weight:500">· ${esc(fmtDay(d.date, { day: 'numeric', month: 'short' }))}</span></button>`).join('');
+  const on = C.querySelector('.chip.on'); if (on && C._on !== (U.view === 'all' ? 'all' : cd)) { C._on = U.view === 'all' ? 'all' : cd; C.scrollTo({ left: Math.max(0, on.offsetLeft - (C.clientWidth - on.offsetWidth) / 2), behavior: 'smooth' }); }
 }
 function welcome() {
   return `<div class="empty"><div class="hero">${ico('route')}</div><h2>Monte sua viagem</h2><p class="mut" style="margin:0 0 16px">Dias, pontos no mapa, rotas e gastos — tudo num lugar só, funcionando até sem internet.</p></div>
@@ -402,16 +403,18 @@ function renderHoje() {
 }
 function renderRoteiro() {
   if (!D.created) return welcome();
-  const ds = days(), total = D.stops.length;
-  let h = `<div class="shead"><div><div class="eyebrow">${ds.length} ${ds.length === 1 ? 'dia' : 'dias'} · ${total} ${total === 1 ? 'ponto' : 'pontos'}</div><h2>Roteiro</h2></div><button class="btn tonal sm" style="margin-left:auto" data-act="share">${ico('share', 'sm')}Enviar</button></div>`;
-  h += ds.map((d, i) => {
-    const c = dcol(d.id), list = stopsOf(d.id), legs = legsOf(d.id), m = modeOf(d.id), url = gmDay(list);
+  // os botões de dia lá em cima mandam: um dia por vez, ou todos em "Todos os dias"
+  const all = days(), cd = curDay(), ds = U.view === 'all' ? all : all.filter(d => d.id === cd), total = D.stops.length;
+  const one = U.view !== 'all' && ds[0], oi = one ? dayIdx(one.id) : -1;
+  let h = `<div class="shead"><div><div class="eyebrow">${one ? `Dia ${oi + 1} de ${all.length} · ${stopsOf(one.id).length} pontos` : `${all.length} ${all.length === 1 ? 'dia' : 'dias'} · ${total} ${total === 1 ? 'ponto' : 'pontos'}`}</div><h2>${one ? 'Roteiro do dia' : 'Roteiro completo'}</h2></div><button class="btn tonal sm" style="margin-left:auto" data-act="share">${ico('share', 'sm')}Enviar</button></div>`;
+  h += ds.map(d => {
+    const i = dayIdx(d.id), c = dcol(d.id), list = stopsOf(d.id), legs = legsOf(d.id), m = modeOf(d.id), url = gmDay(list);
     const tot = Object.values(legs).reduce((a, l) => [a[0] + l[0], a[1] + l[1]], [0, 0]);
     return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}${list.length > 1 ? ' · ' + fmtMin(tot[0]) + ' em deslocamento' : ''}</small></div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
     <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(s.time || 'sem horário')} · ${esc(CATS[s.cat]?.[0] || '')}${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small></button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
     <div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
   }).join('');
-  h += `<div class="btns fill"><button class="btn line" data-act="addday">${ico('plus')}Adicionar dia</button></div>`;
+  h += `<div class="btns fill">${one ? `<button class="btn line" data-act="view" data-id="all">Ver todos os dias</button>` : ''}<button class="btn line" data-act="addday">${ico('plus')}Adicionar dia</button></div>`;
   return h;
 }
 function balance() { const paid = [0, 0], owe = [0, 0]; for (const x of D.exps) { const a = num(x.amount), p = x.payer === 1 ? 1 : 0; paid[p] += a; if (x.split === 'p0') owe[0] += a; else if (x.split === 'p1') owe[1] += a; else { owe[0] += a / 2; owe[1] += a / 2; } } return { paid, owe, net: paid[0] - owe[0] }; }
@@ -707,7 +710,7 @@ document.addEventListener('click', async e => {
   const a = b.dataset.act, id = b.dataset.id;
   switch (a) {
     case 'tab': U.tab = b.dataset.tab; U.sel = null; U.stay = null; closePlaceSilent(); showResults(null); render(); setSnap(U.tab === 'gastos' || U.tab === 'mais' ? 'full' : U.tab === 'roteiro' ? 'half' : (U.snap === 'full' ? 'half' : U.snap)); $('#sbody').scrollTop = 0; break;
-    case 'view': U.view = id; U.sel = null; U.stay = null; closePlaceSilent(); if (U.tab !== 'hoje' && U.tab !== 'roteiro') U.tab = 'hoje'; render(); if (U.snap === 'full') setSnap('half'); break;
+    case 'view': U.view = id; U.sel = null; U.stay = null; U.lastCard = ''; closePlaceSilent(); if (U.tab !== 'hoje' && U.tab !== 'roteiro') U.tab = 'hoje'; render(); if (U.snap === 'full') setSnap('half'); break;
     case 'res': pickResult($('#results')._list[+b.dataset.i]); break;
     case 'stop': openStop(id); break;
     case 'back': U.sel = null; drawMarkers(); renderSheet(); break;
@@ -801,5 +804,9 @@ addEventListener('online', () => drawRoutes());
 /* ================= início ================= */
 initMap();
 requestAnimationFrame(() => { setSnap(D.created ? 'half' : 'full'); render(); checkIncoming(); });
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  const hadSW = !!navigator.serviceWorker.controller; let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded && $('#modal').hidden) { reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => { });
+}
 })();
