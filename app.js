@@ -196,22 +196,27 @@ function catFromOSM(k, v) { k = k || ''; v = v || '';
   if (/attraction|museum|monument|memorial|artwork|castle|church|park|zoo|garden|theatre|tourism|historic|island/.test(v + k)) return 'turismo';
   return 'outro'; }
 function catLabelFromOSM(k, v) { const c = catFromOSM(k, v); return c === 'outro' ? (String(v || k || 'Lugar').replace(/_/g, ' ')) : CATS[c][0]; }
-let qT = 0, qAbort = null;
-async function search(q) {
-  if (qAbort) qAbort.abort(); qAbort = new AbortController();
+let qT = 0;
+const aborts = {};
+const photonMap = (j, q) => j.features.map(f => { const p = f.properties, [lng, lat] = f.geometry.coordinates;
+  const sub = [p.street && (p.street + (p.housenumber ? ', ' + p.housenumber : '')), p.district || p.locality, p.city || p.county].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ');
+  const nm = p.name || (p.street ? p.street + (p.housenumber ? ', ' + p.housenumber : '') : q);
+  return { name: nm, lat, lng, sub, cat: catFromOSM(p.osm_key, p.osm_value), kind: p.name ? catLabelFromOSM(p.osm_key, p.osm_value) : 'Endereço' }; });
+const nomiMap = j => j.map(x => { const a = x.address || {}; const road = [a.road, a.house_number].filter(Boolean).join(', ');
+  return { name: x.name || road || x.display_name.split(',')[0], lat: +x.lat, lng: +x.lon, sub: [x.name ? road : '', a.suburb || a.neighbourhood, a.city || a.town || a.village].filter(Boolean).join(' · '), cat: catFromOSM(x.category, x.type), kind: x.name ? catLabelFromOSM(x.category, x.type) : 'Endereço' }; });
+// busca de lugares por nome ou endereço no estado do RJ (Photon + Nominatim como complemento)
+async function search(q, slot = 'top') {
+  if (aborts[slot]) aborts[slot].abort(); const ac = aborts[slot] = new AbortController();
   const c = map ? map.getCenter() : { lat: -22.92, lng: -43.2 };
-  try {
-    const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=8&lat=${c.lat}&lon=${c.lng}&bbox=${RJ_BBOX.join(',')}`, { signal: qAbort.signal });
-    if (!r.ok) throw 0; const j = await r.json();
-    return j.features.map(f => { const p = f.properties, [lng, lat] = f.geometry.coordinates;
-      const sub = [p.street && (p.street + (p.housenumber ? ', ' + p.housenumber : '')), p.district || p.locality, p.city || p.county, p.state].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ');
-      return { name: p.name || p.street || q, lat, lng, sub, cat: catFromOSM(p.osm_key, p.osm_value), kind: catLabelFromOSM(p.osm_key, p.osm_value) }; });
-  } catch (e) {
-    if (e && e.name === 'AbortError') throw e;
-    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=pt-BR&viewbox=${RJ_BBOX[0]},${RJ_BBOX[3]},${RJ_BBOX[2]},${RJ_BBOX[1]}&bounded=1&q=${encodeURIComponent(q)}`, { signal: qAbort.signal });
-    const j = await r.json();
-    return j.map(x => ({ name: x.name || x.display_name.split(',')[0], lat: +x.lat, lng: +x.lon, sub: x.display_name.split(',').slice(1, 4).join(' ·'), cat: catFromOSM(x.category, x.type), kind: catLabelFromOSM(x.category, x.type) }));
+  let out = [];
+  try { const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=8&lat=${c.lat}&lon=${c.lng}&bbox=${RJ_BBOX.join(',')}`, { signal: ac.signal }); if (r.ok) out = photonMap(await r.json(), q); }
+  catch (e) { if (e && e.name === 'AbortError') throw e; }
+  if (out.length < 3) {
+    try { const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&accept-language=pt-BR&countrycodes=br&viewbox=${RJ_BBOX[0]},${RJ_BBOX[3]},${RJ_BBOX[2]},${RJ_BBOX[1]}&bounded=1&q=${encodeURIComponent(q)}`, { signal: ac.signal });
+      if (r.ok) for (const x of nomiMap(await r.json())) if (!out.some(o => hav(o, x) < 0.05 && o.name === x.name)) out.push(x); }
+    catch (e) { if (e && e.name === 'AbortError') throw e; if (!out.length) throw e; }
   }
+  return out.filter(x => inRJ(x.lat, x.lng)).slice(0, 8);
 }
 async function reverse(lat, lng) {
   try { const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=pt-BR&lat=${lat}&lon=${lng}`); const j = await r.json();
@@ -229,6 +234,25 @@ function showResults(list, q) {
 $('#q').addEventListener('input', e => { const q = e.target.value.trim(); $('#qx').hidden = !q; clearTimeout(qT);
   if (q.length < 3) { showResults(null); return; }
   qT = setTimeout(async () => { try { showResults(await search(q), q); } catch (err) { if (err && err.name !== 'AbortError') { $('#results').hidden = false; $('#results').innerHTML = '<div class="res-empty">Sem conexão para buscar agora.</div>'; } } }, 320); });
+let acT = 0;
+document.addEventListener('input', e => {
+  if (e.target.id !== 'locq') return; const q = e.target.value.trim(), A = $('#ac'); clearTimeout(acT);
+  if (q.length < 3) { A.hidden = true; return; }
+  acT = setTimeout(async () => {
+    A.hidden = false; A.innerHTML = '<div class="res-empty">Buscando…</div>';
+    try { const l = await search(q, 'ed'); A._list = l;
+      A.innerHTML = l.length ? l.map((x, i) => `<button type="button" class="res" data-act="acpick" data-i="${i}"><span class="ri">${ico(CATS[x.cat][1], 'sm')}</span><span style="flex:1;min-width:0"><b>${esc(x.name)}</b><small>${esc(x.kind)}${x.sub ? ' · ' + esc(x.sub) : ''}</small></span></button>`).join('') : `<div class="res-empty">Nada encontrado. Tente com o bairro ou a cidade, ou marque no mapa.</div>`;
+    } catch (err) { if (err && err.name !== 'AbortError') A.innerHTML = '<div class="res-empty">Sem internet para buscar. Marque no mapa.</div>'; }
+  }, 300);
+});
+document.addEventListener('keydown', e => { if (e.target.id === 'locq' && e.key === 'Enter') { e.preventDefault(); const l = $('#ac')?._list; if (l && l[0]) acPick(l[0]); } });
+function acPick(x) {
+  readStopKeep();
+  const auto = !draft.name || draft.name === draft._auto;
+  Object.assign(draft, { lat: +x.lat.toFixed(6), lng: +x.lng.toFixed(6), addr: x.sub || '', cat: x.cat !== 'outro' ? x.cat : draft.cat });
+  if (auto) { draft.name = x.name; draft._auto = x.name; }
+  editStop(draft); flyTo(draft.lng, draft.lat, 15);
+}
 $('#searchForm').addEventListener('submit', e => { e.preventDefault(); const l = $('#results')._list; if (l && l[0]) pickResult(l[0]); });
 $('#qx').addEventListener('click', () => { $('#q').value = ''; $('#qx').hidden = true; showResults(null); });
 function pickResult(x) { showResults(null); $('#q').blur(); showPlace(x); }
@@ -426,12 +450,14 @@ function editStop(s) {
   draft = { ...s };
   const isNew = !D.stops.some(x => x.id === s.id);
   modal(`<h2>${isNew ? 'Novo ponto' : 'Editar ponto'}</h2><form id="fStop">
-  <label class="f">Nome do lugar<input name="sname" required maxlength="80" value="${esc(draft.name || '')}" placeholder="Ex.: Praia do Forno"></label>
+  <div class="f">Onde fica?<div class="acw">${ico('search', 'sm')}<input id="locq" type="search" autocomplete="off" enterkeyhint="search" placeholder="${hasLL(draft) ? 'Buscar outro local' : 'Ex.: AquaRio, Praia de Botafogo 300'}" aria-label="Buscar o local pelo nome ou endereço"></div><div class="ac" id="ac" hidden></div></div>
+  <div class="locrow"><span style="color:${hasLL(draft) ? 'var(--ok)' : 'var(--mut)'}">${ico(hasLL(draft) ? 'check' : 'pin')}</span><span class="tx"><b>${hasLL(draft) ? 'Local encontrado' : 'Digite o nome acima'}</b><span class="mut">${hasLL(draft) ? esc(draft.addr || `${draft.lat.toFixed(5)}, ${draft.lng.toFixed(5)}`) : 'O app acha o local sozinho. Se preferir, marque no mapa.'}</span></span><button type="button" class="btn line sm" data-act="pick">${hasLL(draft) ? 'Ajustar' : 'No mapa'}</button></div>
+  <label class="f">Nome no roteiro<input name="sname" required maxlength="80" value="${esc(draft.name || '')}" placeholder="Preenchido ao escolher o local; pode mudar"></label>
   <div class="g2"><label class="f">Dia<select name="day">${days().map((x, i) => `<option value="${esc(x.id)}" ${x.id === draft.day ? 'selected' : ''}>Dia ${i + 1} · ${esc(fmtDay(x.date, { day: 'numeric', month: 'short' }))}</option>`).join('')}</select></label><label class="f">Horário<input type="time" name="time" value="${esc(draft.time || '')}"></label></div>
   <label class="f">Tipo<select name="cat">${Object.entries(CATS).map(([k, v]) => `<option value="${k}" ${k === (draft.cat || 'turismo') ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
-  <div class="locrow"><span style="color:${hasLL(draft) ? 'var(--ok)' : 'var(--acc)'}">${ico('pin')}</span><span class="tx"><b>${hasLL(draft) ? 'Local definido' : 'Sem local no mapa'}</b><span class="mut">${hasLL(draft) ? esc(draft.addr || `${draft.lat.toFixed(5)}, ${draft.lng.toFixed(5)}`) : 'Escolha no mapa para ver rotas e navegar'}</span></span><button type="button" class="btn tonal sm" data-act="pick">${hasLL(draft) ? 'Ajustar' : 'Escolher'}</button></div>
   <label class="f">Anotações<textarea name="note" maxlength="500" placeholder="Ingresso, horário de funcionamento, dica…">${esc(draft.note || '')}</textarea></label>
   <div class="btns fill">${isNew ? '' : `<button type="button" class="btn line" data-act="delstop" data-id="${esc(draft.id)}">${ico('trash', 'sm')}Excluir</button>`}<button class="btn pri">Salvar</button></div></form>`);
+  if (isNew && !hasLL(draft)) setTimeout(() => $('#locq')?.focus(), 80);
 }
 function readStop() { const f = $('#fStop'); if (!f) return; draft.name = f.sname.value.trim(); draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
 function newStop(day, extra = {}) { const l = stopsOf(day); return { id: uid(), day, order: l.length ? Math.max(...l.map(s => s.order || 0)) + 1 : 0, name: '', cat: 'turismo', time: '', note: '', ...extra }; }
@@ -599,6 +625,7 @@ document.addEventListener('click', async e => {
       l.forEach((x, k) => x.order = k); [l[i].order, l[j].order] = [j, i]; touch(l[i]); touch(l[j]); commit(); break; }
     case 'mode': { const d = dayOf(id); if (d) { d.mode = b.dataset.m; touch(d); commit(); } break; }
     case 'pick': startPick(); break;
+    case 'acpick': { const l = $('#ac')?._list; if (l && l[+b.dataset.i]) acPick(l[+b.dataset.i]); break; }
     case 'pickcancel': endPick(); editStop(draft); break;
     case 'pickok': { const r = map.getContainer().getBoundingClientRect(), pin = $('#pickpin').getBoundingClientRect(); const c = map.unproject([pin.left + pin.width / 2 - r.left, pin.bottom - r.top]);
       draft.lat = +c.lat.toFixed(6); draft.lng = +c.lng.toFixed(6); draft.addr = ''; endPick(); editStop(draft);
@@ -641,7 +668,7 @@ document.addEventListener('submit', e => {
     U.view = null; commit(); setSnap('half'); toast('Viagem criada! Busque um lugar para começar.'); return; }
   if (fid === 'fStop') { readStop(); if (!draft.name) { toast('Dê um nome ao ponto'); return; }
     const old = D.stops.find(x => x.id === draft.id); if (old && old.day !== draft.day) { const l = stopsOf(draft.day); draft.order = l.length ? Math.max(...l.map(s => s.order || 0)) + 1 : 0; }
-    const s = { ...draft }; if (!hasLL(s)) { delete s.lat; delete s.lng; } upsert('stops', s); mclose(); commit(); toast(hasLL(s) ? 'Ponto salvo' : 'Ponto salvo. Falta escolher o local no mapa.'); return; }
+    const s = { ...draft }; delete s._auto; if (!hasLL(s)) { delete s.lat; delete s.lng; } upsert('stops', s); mclose(); commit(); toast(hasLL(s) ? 'Ponto salvo' : 'Ponto salvo. Falta escolher o local no mapa.'); return; }
   if (fid === 'fExp') { const amount = money(f.amount.value); if (!(amount > 0)) { toast('Informe um valor'); return; } const old = D.exps.find(y => y.id === f.xid.value);
     upsert('exps', { id: f.xid.value, desc: f.desc.value.trim(), amount, cat: f.cat.value, payer: +f.payer.value, split: f.split.value, day: f.day.value, at: old?.at || Date.now() }); mclose(); commit(); toast('Gasto salvo'); return; }
   if (fid === 'fDay') { const d = dayOf(f.xid.value); if (d) { d.title = f.title.value.trim(); d.date = f.date.value; touch(d); } mclose(); commit(); return; }

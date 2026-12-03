@@ -218,3 +218,12 @@ h1,h2,h3,.num{font-family:var(--head);margin:0;letter-spacing:-.01em;line-height
 .legl.wide{margin:0 0 10px;padding:10px 8px 10px 14px}
 .legl:active{filter:brightness(.96)}
 .seg{flex-wrap:wrap}
+
+/* busca dentro do formulário de ponto */
+.acw{display:flex;align-items:center;gap:8px;margin-top:6px;border:1.5px solid var(--line);border-radius:14px;padding:0 12px;min-height:50px;background:var(--bg)}
+.acw:focus-within{border-color:var(--pri)}
+.acw .i{color:var(--mut)}
+.acw input{flex:1;border:0;outline:0;background:none;font-size:16px;font-weight:400;color:var(--ink);height:48px;padding:0}
+.acw input::-webkit-search-cancel-button{-webkit-appearance:none}
+.ac{margin-top:6px;border:1px solid var(--line);border-radius:14px;overflow:hidden;font-weight:400}
+.ac .res{padding:10px 12px}
