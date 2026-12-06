@@ -127,9 +127,9 @@ ${context()}`;
     return `<div class="shead"><div><div class="eyebrow">Assistente com IA · grátis</div><h2>Guia</h2></div></div>
     <div class="aihero"><span class="aiico">${ico('spark')}</span><p>O Guia conhece seu roteiro e responde perguntas, dá dicas e sugere lugares que você adiciona com um toque. Funciona com o <b>Gemini</b>, no plano gratuito do Google.</p></div>
     <div class="soft" style="margin-bottom:14px"><b>Para ativar (uma vez só):</b>
-      <ol class="steps"><li>Abra o <a class="link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> e entre com sua conta Google.</li><li>Toque em <b>Criar chave de API</b> (Create API key) e confirme.</li><li>Copie a chave (começa com <b>AIza</b>) e cole abaixo.</li></ol>
+      <ol class="steps"><li>Abra o <a class="link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> e entre com sua conta Google.</li><li>Toque em <b>Criar chave de API</b> (Create API key) e confirme.</li><li>Toque no ícone de copiar ao lado da <b>Chave de API</b> (começa com <b>AQ.</b> ou <b>AIza</b>) e cole abaixo.</li></ol>
       <p class="tiny mut" style="margin:6px 0 0">Não cadastre cartão nem ative faturamento: assim nunca há cobrança.</p></div>
-    <form id="fKey"><label class="f">Chave do Gemini<input name="gkey" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AIza..." required></label>
+    <form id="fKey"><label class="f">Chave do Gemini<input name="gkey" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AQ.Ab... ou AIza..." required></label>
     <div class="btns fill"><button class="btn pri">${ico('check')}Ativar o Guia</button></div></form>
     <p class="tiny mut" style="margin:12px 2px 0">A chave fica salva só neste celular. Ela não vai junto no link do roteiro nem na cópia de segurança.</p>`;
   }
