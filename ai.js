@@ -4,13 +4,13 @@
 window.RRAI = (api) => {
   const { $, esc, ico, days, dayIdx, stopsOf, stays, stayFor, people, modeOf, brl, num, fmtDay, TODAY, CATS, ECATS, hasLL, hav, search, inRJ, curDay, U, toast } = api;
   const Dg = () => api.getD();
-  const KEY = 'rr-gemini-key', MODEL = 'rr-gemini-model', LITE = 'rr-gemini-lite', CHAT = 'rr-chat';
+  const KEY = 'rr-gemini-key', MODEL = 'rr-gemini-model', LITE = 'rr-gemini-lite', OK = 'rr-gemini-ok', CHAT = 'rr-chat';
   const BASE = 'https://generativelanguage.googleapis.com/v1beta';
   const get = k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
   const set = (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch (e) { } };
   let chat = (() => { try { return JSON.parse(localStorage.getItem(CHAT) || '[]'); } catch (e) { return []; } })();
   const saveChat = () => { try { localStorage.setItem(CHAT, JSON.stringify(chat.slice(-40))); } catch (e) { } };
-  let busy = false, draft = '', noSearch = false;
+  let busy = false, draft = '';
 
   /* ---------- modelo ---------- */
   async function listModels(key) {
@@ -72,8 +72,13 @@ ${context()}`;
 
   /* ---------- chamada ao Gemini ---------- */
   async function ask(model, key, withSearch) {
-    const contents = chat.slice(-16).map(m => ({ role: m.r === 'u' ? 'user' : 'model', parts: [{ text: m.r === 'u' ? m.t : (m.t || '') + (m.s && m.s.length ? `\n[Sugeri nos cartões: ${m.s.map(x => x.nome).join(', ')}]` : '') || '…' }] }));
-    const body = { systemInstruction: { parts: [{ text: SYSTEM() }] }, contents, tools: withSearch ? [...TOOLS, { googleSearch: {} }] : TOOLS, generationConfig: { temperature: 0.7, maxOutputTokens: 2048 } };
+    const contents = chat.filter(m => !m.err).slice(-16).map(m => ({ role: m.r === 'u' ? 'user' : 'model', parts: [{ text: m.r === 'u' ? m.t : (m.t || '') + (m.s && m.s.length ? `\n[Sugeri nos cartões: ${m.s.map(x => x.nome).join(', ')}]` : '') || '…' }] }));
+    while (contents.length && contents[0].role === 'model') contents.shift();
+    let body;
+    if (/gemma/.test(model)) { // Gemma não aceita instruções de sistema nem funções: vai tudo no texto
+      const c = contents.slice(); if (c[0] && c[0].role === 'user') c[0] = { role: 'user', parts: [{ text: SYSTEM() + '\n\n(Não use cartões; liste os lugares no texto.)\n\n---\n' + c[0].parts[0].text }] };
+      body = { contents: c, generationConfig: { temperature: 0.7, maxOutputTokens: 2048 } };
+    } else body = { systemInstruction: { parts: [{ text: SYSTEM() }] }, contents, tools: withSearch ? [...TOOLS, { googleSearch: {} }] : TOOLS, generationConfig: { temperature: 0.7, maxOutputTokens: 2048 } };
     const r = await fetch(`${BASE}/models/${model}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { const e = new Error(j.error?.message || 'erro'); e.status = r.status; e.reason = j.error?.status; throw e; }
@@ -85,23 +90,33 @@ ${context()}`;
     if (!text && sug.length) text = 'Separei algumas sugestões. Toque em **Adicionar** para colocar no roteiro:';
     return { text, sug };
   }
+  // tenta combinações até achar uma liberada no plano gratuito (modelo × busca no Google) e lembra a que funcionou
+  let modelsCache = null;
+  const models = async key => modelsCache || (modelsCache = await listModels(key));
+  async function plan(key) {
+    const out = [], add = (m, s) => { if (m && !out.some(x => x[0] === m && x[1] === s)) out.push([m, s]); };
+    try { const ok = JSON.parse(get(OK) || 'null'); if (ok && ok.m) add(ok.m, !!ok.s); } catch (e) { }
+    const m0 = get(MODEL) || 'gemini-flash-latest', l0 = get(LITE) || 'gemini-flash-lite-latest';
+    add(m0, false); add(l0, false); add(m0, true);
+    try { const ms = await models(key); const bad = /image|tts|live|audio|embed|vision|learnlm|robotics|computer|native|pro/;
+      ms.filter(n => /flash/.test(n) && !bad.test(n)).sort((x, y) => (/lite/.test(x) - /lite/.test(y)) || (ver(y) - ver(x)) || (/preview|exp/.test(x) - /preview|exp/.test(y))).forEach(n => add(n, false));
+      ms.filter(n => /gemma/.test(n) && !/embed|nano/.test(n)).sort((x, y) => ver(y) - ver(x)).slice(0, 2).forEach(n => add(n, false));
+    } catch (e) { }
+    return out.slice(0, 9);
+  }
   async function send(q) {
     const key = get(KEY); if (!key || busy || !q.trim()) return;
     chat.push({ r: 'u', t: q.trim().slice(0, 1500), ts: Date.now() }); draft = ''; busy = true; saveChat(); api.renderSheet(); bottom();
-    let model = get(MODEL) || 'gemini-flash-latest';
-    const run = async (m) => { try { return await ask(m, key, !noSearch); } catch (e) { if (!noSearch && e.status === 400 && /tool|search|grounding|function/i.test(e.message)) { noSearch = true; return await ask(m, key, false); } throw e; } };
-    try {
-      let res;
-      try { res = await run(model); }
-      catch (e) {
-        if (e.status === 404) { const ms = await listModels(key); model = best(ms) || best(ms, true); set(MODEL, model); res = await run(model); }
-        else if (e.status === 429 || e.status === 503) { let lite = get(LITE); if (!lite) { lite = best(await listModels(key), true) || 'gemini-flash-lite-latest'; set(LITE, lite); } res = await run(lite); }
-        else throw e;
-      }
-      chat.push({ r: 'm', t: res.text, s: res.sug, ts: Date.now() });
-    } catch (e) {
-      const msg = e.status === 400 && /key/i.test(e.message) ? 'A chave parece inválida. Confira em Mais → Guia (IA).' : e.status === 403 ? 'A chave não tem permissão para o Gemini. Crie uma nova no Google AI Studio.' : e.status === 429 ? 'O limite gratuito do Gemini foi atingido por agora. Espere alguns minutos e tente de novo.' : (!navigator.onLine ? 'Sem internet no momento. O Guia precisa de conexão.' : 'Não consegui falar com o Gemini agora. Tente de novo.');
-      chat.push({ r: 'm', t: msg, err: 1, ts: Date.now() });
+    let res = null, last = null;
+    for (const [m, s] of await plan(key)) {
+      try { res = await ask(m, key, s && !/gemma/.test(m)); set(OK, JSON.stringify({ m, s })); break; }
+      catch (e) { last = e; if (e.status === 401 || e.status === 403 || (e.status === 400 && /api key|API_KEY|credential/i.test(e.message))) break; }
+    }
+    if (res) chat.push({ r: 'm', t: res.text, s: res.sug, ts: Date.now() });
+    else {
+      const e = last || {};
+      const msg = e.status === 401 || e.status === 403 || (e.status === 400 && /key|credential/i.test(e.message || '')) ? 'A chave não foi aceita pelo Gemini. Crie uma nova chave no Google AI Studio e cole em Guia.' : e.status === 429 ? 'O Gemini recusou por limite do plano gratuito em todos os modelos. Espere alguns minutos e tente de novo.' : (!navigator.onLine ? 'Sem internet no momento. O Guia precisa de conexão.' : 'Não consegui falar com o Gemini agora. Tente de novo.');
+      chat.push({ r: 'm', t: msg, err: 1, det: e.message ? `${e.status || ''} ${String(e.message).slice(0, 220)}` : '', ts: Date.now() });
     }
     busy = false; saveChat(); api.renderSheet(); bottom();
   }
@@ -144,9 +159,10 @@ ${context()}`;
     if (!chat.length) h += `<div class="aihero"><span class="aiico">${ico('spark')}</span><p>Oi! Pergunte qualquer coisa sobre a viagem: o que fazer, onde comer, se a ordem do dia faz sentido, quanto já gastaram…</p></div><div class="aiquick">${QUICK.map(q => `<button class="chip" data-act="aiq" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>`;
     chat.forEach((m, mi) => {
       if (m.r === 'u') h += `<div class="msg u">${esc(m.t)}</div>`;
-      else h += `<div class="msg m${m.err ? ' err' : ''}">${md(m.t)}${(m.s || []).map((s, i) => sugCard(s, mi, i)).join('')}</div>`;
+      else h += `<div class="msg m${m.err ? ' err' : ''}">${md(m.t)}${m.det ? `<small class="det">Detalhe técnico: ${esc(m.det)}</small>` : ''}${(m.s || []).map((s, i) => sugCard(s, mi, i)).join('')}</div>`;
     });
     if (busy) h += `<div class="msg m typing"><i></i><i></i><i></i></div>`;
+    else if (chat.length && chat[chat.length - 1].err) h += `<button class="btn line sm" style="align-self:flex-start" data-act="airetry">Tentar de novo</button>`;
     h += `</div><form id="fChat" class="aiin"><textarea name="q" rows="1" placeholder="Pergunte ao Guia…" enterkeyhint="send" aria-label="Mensagem para o Guia">${esc(draft)}</textarea><button class="btn pri ic" ${busy ? 'disabled' : ''} aria-label="Enviar">${ico('send')}</button></form>
     <p class="tiny mut" style="text-align:center;margin:8px 0 0">O Guia pode errar horários e preços. Confira antes de ir.</p>`;
     return h;
@@ -158,6 +174,7 @@ ${context()}`;
   }
   async function onClick(a, b) {
     if (a === 'aiq') { send(b.dataset.q); return true; }
+    if (a === 'airetry') { const u = [...chat].reverse().find(m => m.r === 'u'); if (u && chat[chat.length - 1]?.err) { chat.pop(); chat.pop(); send(u.t); } return true; }
     if (a === 'ainew') { chat = []; saveChat(); api.renderSheet(); return true; }
     if (a === 'aiadd' || a === 'aimap') {
       const s = chat[+b.dataset.m]?.s?.[+b.dataset.i]; if (!s) return true;
@@ -170,7 +187,7 @@ ${context()}`;
       api.upsert('stops', st); s.added = st.id; saveChat(); api.commit(); toast(`${s.nome} entrou no Dia ${dayIdx(dayId) + 1}`);
       return true;
     }
-    if (a === 'aikeyoff') { set(KEY, ''); set(MODEL, ''); set(LITE, ''); api.renderSheet(); toast('Chave removida deste aparelho'); return true; }
+    if (a === 'aikeyoff') { set(KEY, ''); set(MODEL, ''); set(LITE, ''); set(OK, ''); api.renderSheet(); toast('Chave removida deste aparelho'); return true; }
     return false;
   }
   async function onSubmit(fid, f) {
@@ -178,7 +195,7 @@ ${context()}`;
     if (fid === 'fKey') {
       const k = f.gkey.value.trim(); const btn = f.querySelector('button'); btn.disabled = true; btn.textContent = 'Testando a chave…';
       try { const ms = await listModels(k); const m = best(ms); if (!m) throw Object.assign(new Error('sem modelo'), { status: 0 });
-        set(KEY, k); set(MODEL, m); set(LITE, best(ms, true)); toast('Guia ativado!'); api.renderSheet(); }
+        set(KEY, k); set(MODEL, m); set(LITE, best(ms, true)); set(OK, ''); modelsCache = ms; toast('Guia ativado!'); api.renderSheet(); }
       catch (e) { btn.disabled = false; btn.innerHTML = 'Ativar o Guia'; toast(e.status === 400 || e.status === 403 ? 'Chave inválida. Copie de novo do AI Studio.' : 'Não consegui testar agora. Verifique a internet.'); }
       return true;
     }
