@@ -1,6 +1,6 @@
 // Roteiro Rio — service worker: app abre sem internet e guarda os mapas já vistos.
-const VERSION = 'rr-v12';
-const APP = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+const VERSION = 'rr-v13';
+const APP = ['./', 'index.html', 'style.css', 'app.js', 'ai.js', 'manifest.webmanifest', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 const TILE_HOSTS = ['tiles.openfreemap.org', 'server.arcgisonline.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 const MAX_TILES = 6000;
 

@@ -79,7 +79,7 @@ async function fetchRoute(key) {
     RT[key] = { g: j.routes[0].geometry.coordinates.map(c => [+c[0].toFixed(5), +c[1].toFixed(5)]), legs: j.routes[0].legs.map(l => [Math.round(l.duration), Math.round(l.distance)]) };
     saveRT();
   } catch (e) { failed[key] = Date.now(); pending.delete(key); return; } pending.delete(key);
-  drawRoutes(); if (U.tab !== 'gastos' && U.tab !== 'mais') renderSheet();
+  drawRoutes(); if (U.tab === 'hoje' || U.tab === 'roteiro') renderSheet();
 }
 function legsOf(id) {
   const p = stopsOf(id).filter(hasLL), k = routeKey(id), r = k && RT[k];
@@ -472,6 +472,8 @@ function renderMais() {
     <button class="li" data-act="offline"><span class="lic">${ico('cloud')}</span><span><b>Salvar mapas para usar offline</b><small>Baixa o mapa das regiões do roteiro</small></span>${ico('chev', 'chev')}</button>`;
   h += `</div>`;
   if (D.created) h += `<div class="sec"><h3>Viagem</h3></div><div class="list"><button class="li" data-act="trip"><span class="lic">${ico('gear')}</span><span><b>Nome, pessoas e orçamento</b><small>${esc(people().join(' e '))}${D.trip.budget ? ' · ' + brl(D.trip.budget) : ''}</small></span>${ico('chev', 'chev')}</button>
+    <button class="li" data-act="tab" data-tab="ia"><span class="lic">${ico('spark')}</span><span><b>Guia (IA)</b><small>${AI && AI.hasKey() ? 'Ativo · ' + esc(AI.modelName()) : 'Assistente grátis com Gemini'}</small></span>${ico('chev', 'chev')}</button>
+    ${AI && AI.hasKey() ? `<button class="li" data-act="aikeyoff"><span class="lic">${ico('x')}</span><span><b>Remover chave do Gemini</b><small>Desativa o Guia neste aparelho</small></span></button>` : ''}
     <button class="li" data-act="stays"><span class="lic">${ico('home')}</span><span><b>Hospedagem</b><small>${stays().length ? esc(stays().map(h => h.name).join(' · ')) : 'Onde vocês vão ficar'}</small></span>${ico('chev', 'chev')}</button>
     <div class="li" style="flex-wrap:wrap;cursor:default"><span class="lic">${ico('layers')}</span><span><b>Tipo de mapa</b><small>Toque para trocar: muda na hora</small></span><div class="layerrow">${layerTiles()}</div></div></div>`;
   h += `<div class="sec"><h3>Dados</h3></div><div class="list">${D.created ? `<button class="li" data-act="export"><span class="lic">${ico('download')}</span><span><b>Baixar cópia de segurança</b><small>Arquivo com todo o roteiro e gastos</small></span>${ico('chev', 'chev')}</button>` : ''}
@@ -510,7 +512,7 @@ function renderPlaceCard() {
   ${p.sub ? `<p class="tiny mut" style="margin:-6px 0 14px">${esc(p.sub)}</p>` : ''}
   ${D.created && ds.length ? `<div class="btns fill" style="margin-bottom:10px"><button class="btn pri" data-act="addplace">${ico('plus')}Adicionar ao Dia ${dayIdx(cd) + 1}</button></div><div class="btns fill"><button class="btn line sm" data-act="addplace" data-other="1">Escolher outro dia</button><a class="btn line sm" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener">Ver no Google Maps</a></div><div class="btns fill" style="margin-top:8px">${uberBtn({ ...p, addr: p.sub }, 'Uber até aqui')}${btn99({ ...p, addr: p.sub })}</div>` : `<div class="btns fill"><a class="btn line" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener">Ver no Google Maps</a></div>`}`;
 }
-function renderTab() { return { hoje: renderHoje, roteiro: renderRoteiro, gastos: renderGastos, mais: renderMais }[U.tab](); }
+function renderTab() { return { hoje: renderHoje, roteiro: renderRoteiro, gastos: renderGastos, mais: renderMais, ia: () => AI ? AI.render() : '<p class="mut">Assistente indisponível.</p>' }[U.tab](); }
 function renderSheet() {
   const b = $('#sbody'), st = b.scrollTop;
   b.innerHTML = U.place ? renderPlaceCard() : U.stay ? renderStayCard(U.stay) : U.sel ? renderStopCard(U.sel) : renderTab();
@@ -732,8 +734,9 @@ document.addEventListener('click', async e => {
   if (e.target.closest('[data-at=home]')) { D.at = { k: 'home', t: Date.now() }; save(); setTimeout(render, 400); }
   const b = e.target.closest('[data-act]'); if (!b) return;
   const a = b.dataset.act, id = b.dataset.id;
+  if (AI && a.startsWith('ai') && await AI.onClick(a, b)) return;
   switch (a) {
-    case 'tab': U.tab = b.dataset.tab; U.sel = null; U.stay = null; closePlaceSilent(); showResults(null); render(); setSnap(U.tab === 'gastos' || U.tab === 'mais' ? 'full' : U.tab === 'roteiro' ? 'half' : (U.snap === 'full' ? 'half' : U.snap)); $('#sbody').scrollTop = 0; break;
+    case 'tab': U.tab = b.dataset.tab; U.sel = null; U.stay = null; closePlaceSilent(); showResults(null); render(); setSnap(U.tab === 'gastos' || U.tab === 'mais' || U.tab === 'ia' ? 'full' : U.tab === 'roteiro' ? 'half' : (U.snap === 'full' ? 'half' : U.snap)); $('#sbody').scrollTop = 0; break;
     case 'view': U.view = id; U.sel = null; U.stay = null; U.lastCard = ''; closePlaceSilent(); if (U.tab !== 'hoje' && U.tab !== 'roteiro') U.tab = 'hoje'; render(); if (U.snap === 'full') setSnap('half'); break;
     case 'res': pickResult($('#results')._list[+b.dataset.i]); break;
     case 'stop': openStop(id); break;
@@ -803,6 +806,7 @@ function readStopKeep() { const f = $('#fStop'); if (!f) return; const nm = f.sn
 function openStop(id) { const s = D.stops.find(x => x.id === id); if (!s) return; closePlaceSilent(); U.stay = null; U.sel = id; if (U.view !== 'all' && s.day !== curDay()) U.view = s.day; render(); if (U.snap === 'full') setSnap('half'); else if (U.snap === 'peek') setSnap('half'); if (hasLL(s)) flyTo(s.lng, s.lat, 14); }
 document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target, fid = f.getAttribute('id');
+  if (AI && (fid === 'fChat' || fid === 'fKey')) { AI.onSubmit(fid, f); return; }
   if (fid === 'fNew') { const n = Math.max(1, Math.min(30, +f.n.value || 1)), s0 = pdate(f.start.value) || new Date(); const st = D.style; D = blank(); D.style = st; D.created = true;
     D.trip = touch({ name: f.tname.value.trim() || 'Minha viagem', people: [f.p0.value.trim() || 'Eu', f.p1.value.trim() || 'Acompanhante'], budget: 0, mode: 'foot' });
     for (let i = 0; i < n; i++) { const d = new Date(s0); d.setDate(d.getDate() + i); D.days.push(touch({ id: 'd' + uid() + i, date: ymd(d), title: '' })); }
@@ -833,6 +837,12 @@ $('#bFit').addEventListener('click', () => { closePlaceSilent(); fitView(); });
 $('#bLocate').addEventListener('click', locate);
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); U.deferred = e; });
 addEventListener('online', () => drawRoutes());
+
+/* ================= assistente (Gemini) ================= */
+let AI = null;
+try { AI = window.RRAI && window.RRAI({ $, esc, ico, getD: () => D, days, dayIdx, stopsOf, stays, stayFor, people, modeOf, brl, num, fmtDay, TODAY, CATS, ECATS, hasLL, hav, search, inRJ, curDay, U, toast, renderSheet, showPlace, newStop, editStop, upsert, commit }); } catch (e) { AI = null; }
+document.addEventListener('input', e => AI && AI.onInput(e));
+document.addEventListener('keydown', e => AI && AI.onKey(e));
 
 /* ================= início ================= */
 initMap();
