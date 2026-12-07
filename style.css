@@ -280,3 +280,19 @@ h1,h2,h3,.num{font-family:var(--head);margin:0;letter-spacing:-.01em;line-height
 .tkrow{display:flex;align-items:center;flex-wrap:wrap;gap:8px;background:#fff4f2;color:#b42318;border-radius:14px;padding:10px 12px;margin:0 0 12px}
 .tkrow span{flex:1;min-width:120px}.tkrow small{display:block;color:var(--ink-2)}
 .tkrow.ok{background:#ecfdf3;color:#067647}.tkrow.hint{background:var(--surface);color:var(--ink-2)}
+
+/* horário de funcionamento */
+.hours{background:var(--surface);border-radius:14px;padding:12px;margin:0 0 12px}
+.hours .hh{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--mut);margin-bottom:4px}
+.hours .hb{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px}.hours .hb>b{font:800 18px var(--head)}
+.hours .hb span{font-size:14px}
+.bad{color:var(--acc)!important}
+.tl .tb small.hrs{display:block;color:var(--mut)}
+.f.sub{margin:0;font-size:12px;color:var(--mut)}.f.sub input{min-height:44px;padding:8px 10px}
+.wdays{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0 0;font-weight:500;color:var(--mut)}
+.wdays label{position:relative}.wdays input{position:absolute;opacity:0;inset:0}
+.wdays label span{display:grid;place-items:center;min-width:42px;height:36px;padding:0 8px;border-radius:10px;border:1.5px solid var(--line);color:var(--ink-2);font-weight:600;font-size:13px}
+.wdays input:checked+span{background:#fff4f2;border-color:var(--acc);color:#b42318}
+.wdays input:focus-visible+span{outline:3px solid color-mix(in srgb,var(--pri) 55%,transparent)}
+.ohhint{display:flex;align-items:center;gap:8px;margin:10px 0 0;background:var(--pri-2);color:#123b7a;border-radius:12px;padding:8px 10px;font-weight:500;font-size:13px}
+.ohhint span{flex:1;min-width:0;overflow-wrap:anywhere}
