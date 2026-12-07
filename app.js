@@ -40,7 +40,11 @@ const stopsOf = id => D.stops.filter(s => s.day === id).sort((a, b) => (a.order 
 const isDone = id => !!D.done[id];
 const people = () => D.trip.people || ['Eu', 'Acompanhante'];
 // um modo para a viagem toda: a pé (padrão) ou carro — vale para o trajeto no mapa e para os links do Google Maps
-const modeOf = () => D.trip.mode === 'car' ? 'car' : 'foot';
+const MODES = ['foot', 'bike', 'car'];
+const modeOf = () => MODES.includes(D.trip.mode) ? D.trip.mode : 'foot';
+// meio de transporte fixado para chegar a um ponto (escolhido no Roteiro); vazio = segue o botão do mapa
+const legMode = s => s && MODES.includes(s.legm) ? s.legm : null;
+const OSRM_URL = m => 'https://routing.openstreetmap.de/' + (m === 'car' ? 'routed-car/route/v1/driving/' : m === 'bike' ? 'routed-bike/route/v1/driving/' : 'routed-foot/route/v1/foot/');
 if (D.modeV !== 2) { D.trip.mode = 'foot'; D.modeV = 2; }
 const touch = o => { o.u = Date.now(); return o; };
 const stays = () => D.stays || (D.stays = []);
@@ -66,13 +70,13 @@ const curDay = () => pickDay();
 
 /* ================= rotas reais (OSRM / FOSSGIS) ================= */
 const RT = (() => { try { return JSON.parse(localStorage.getItem('rr-routes') || '{}'); } catch (e) { return {}; } })();
-const saveRT = () => { try { const k = Object.keys(RT); if (k.length > 60) for (const x of k.slice(0, k.length - 60)) delete RT[x]; localStorage.setItem('rr-routes', JSON.stringify(RT)); } catch (e) { } };
+const saveRT = () => { try { const k = Object.keys(RT); if (k.length > 160) for (const x of k.slice(0, k.length - 160)) delete RT[x]; localStorage.setItem('rr-routes', JSON.stringify(RT)); } catch (e) { } };
 const pending = new Set(), failed = {};
 const routeKey = (id) => { const p = stopsOf(id).filter(hasLL); return p.length < 2 ? null : modeOf(id) + ':' + p.map(s => s.lng.toFixed(5) + ',' + s.lat.toFixed(5)).join(';'); };
 async function fetchRoute(key) {
   if (RT[key] || pending.has(key) || (failed[key] && Date.now() - failed[key] < 60000)) return; pending.add(key);
   const [mode, coords] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
-  const url = mode === 'foot' ? `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${coords}?overview=full&geometries=geojson` : `https://routing.openstreetmap.de/routed-car/route/v1/driving/${coords}?overview=full&geometries=geojson`;
+  const url = `${OSRM_URL(mode)}${coords}?overview=full&geometries=geojson`;
   try {
     const r = await fetch(url); if (!r.ok) throw 0; const j = await r.json();
     if (j.code !== 'Ok' || !j.routes?.[0]) throw 0;
@@ -89,22 +93,32 @@ const carLeg = (freeSec, meters, real) => {
   const drive = Math.round(freeSec * fx), wait = carWait() * 60;
   return [drive + wait, meters, real, 'car', drive, wait];
 };
+// bicicleta: tempo pedalando + caminhada até/desde as estações da Bike Itaú + uns 4 min para retirar e devolver
+const bikeLeg = (rideSec, meters, real, a, b) => {
+  let ex = 8 * 60;
+  if (a && b && typeof BK !== 'undefined' && BK.st.length) { const A = nearBike(a, 'bike', 1.2), B = nearBike(b, 'dock', 1.2); ex = Math.round(((A ? A[1] : 0.3) + (B ? B[1] : 0.3)) * 1.3 / 4.5 * 3600) + 240; }
+  return [Math.round(rideSec) + ex, meters, real, 'bike', Math.round(rideSec), ex];
+};
+const estSec = (m, km) => km / (m === 'car' ? (km > 40 ? 80 : 38) : m === 'bike' ? 13 : 4.5) * 3600;
+const mkLeg = (m, sec, meters, real, a, b) => m === 'car' ? carLeg(sec, meters, real) : m === 'bike' ? bikeLeg(sec, meters, real, a, b) : [sec, meters, real, 'foot', sec, 0];
+const legKey = (m, a, b) => m + ':' + a.lng.toFixed(5) + ',' + a.lat.toFixed(5) + ';' + b.lng.toFixed(5) + ',' + b.lat.toFixed(5);
+const hasFixed = id => { const dm = modeOf(id); return stopsOf(id).some(s => legMode(s) && legMode(s) !== dm); };
 function legsOf(id) {
-  const p = stopsOf(id).filter(hasLL), k = routeKey(id), r = k && RT[k], car = modeOf(id) === 'car';
-  const out = {}; // stopId -> [total s, metros, rota real?, 'car'|'foot', s dirigindo, s esperando]
+  const p = stopsOf(id).filter(hasLL), dm = modeOf(id), k = routeKey(id), r = k && RT[k];
+  const out = {}; // stopId -> [total s, metros, rota real?, 'car'|'bike'|'foot', s em movimento, s extra (espera do Uber / estações da bike)]
   for (let i = 1; i < p.length; i++) {
-    let sec, m, real;
-    if (r && r.legs[i - 1]) { sec = r.legs[i - 1][0]; m = r.legs[i - 1][1]; real = true; }
-    else { const km = hav(p[i - 1], p[i]) * 1.3; m = km * 1000; real = false; sec = km / (car ? (km > 40 ? 80 : 38) : 4.5) * 3600; }
-    if (car) out[p[i].id] = carLeg(sec, m, real);
-    // a pé, trecho longo (outra cidade/bairro distante): vai de carro/ônibus
-    else if (m > 8000) { const km = m / 1000; out[p[i].id] = carLeg(km / (km > 40 ? 80 : 38) * 3600, m, false); }
-    else out[p[i].id] = [sec, m, real, 'foot', sec, 0];
+    const a = p[i - 1], b = p[i], fx = legMode(b), m0 = fx || dm, km = hav(a, b) * 1.3; let m = m0, sec, met, real = false;
+    const own = fx && fx !== dm ? RT[legKey(fx, a, b)] : null, dl = !own && !(fx && fx !== dm) ? (r && r.legs[i - 1] ? r.legs[i - 1] : (RT[legKey(dm, a, b)] || {}).legs?.[0]) : null;
+    if (own) { sec = own.legs[0][0]; met = own.legs[0][1]; real = true; } else if (dl) { sec = dl[0]; met = dl[1]; real = true; }
+    else { met = km * 1000; sec = estSec(m, km); }
+    // sem escolha fixada: trecho longo demais a pé ou de bike vai de carro/ônibus
+    if (!fx && ((m === 'foot' && met > 8000) || (m === 'bike' && met > 15000))) { m = 'car'; sec = estSec('car', met / 1000); real = false; }
+    out[b.id] = mkLeg(m, sec, met, real, a, b);
   }
   return out;
 }
-const MODE_ICO = { car: 'car', foot: 'walk', transit: 'bus' }, MODE_GM = { car: 'driving', foot: 'walking', transit: 'transit' };
-const legTxt = (l, id) => !l ? '' : l[3] === 'car' ? `${ico('car', 'sm')}≈ ${fmtMin(l[0])} · ${fmtMin(l[4])} carro${l[5] ? ' + ' + Math.round(l[5] / 60) + ' min espera' : ''} · ${fmtKm(l[1] / 1000)}` : `${ico('walk', 'sm')}${l[2] ? '' : '≈ '}${fmtMin(l[0])} a pé · ${fmtKm(l[1] / 1000)}`;
+const MODE_ICO = { car: 'car', foot: 'walk', bike: 'bike', transit: 'bus' }, MODE_GM = { car: 'driving', foot: 'walking', bike: 'bicycling', transit: 'transit' };
+const legTxt = (l, id) => !l ? '' : l[3] === 'bike' ? `${ico('bike', 'sm')}≈ ${fmtMin(l[0])} · ${fmtMin(l[4])} pedalando + ${Math.round(l[5] / 60)} min estações · ${fmtKm(l[1] / 1000)}` : l[3] === 'car' ? `${ico('car', 'sm')}≈ ${fmtMin(l[0])} · ${fmtMin(l[4])} carro${l[5] ? ' + ' + Math.round(l[5] / 60) + ' min espera' : ''} · ${fmtKm(l[1] / 1000)}` : `${ico('walk', 'sm')}${l[2] ? '' : '≈ '}${fmtMin(l[0])} a pé · ${fmtKm(l[1] / 1000)}`;
 
 /* ================= agenda automática: tempo em cada lugar + deslocamento ================= */
 const norm = t => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -261,27 +275,28 @@ const returnsHome = dayId => { const d = dayOf(dayId); if (d && typeof d.ret ===
 // trecho entre a hospedagem e um ponto (mesmo critério de tempo dos outros trechos)
 function legBetween(a, b, dayId) {
   const km = hav(a, b) * 1.3, m = km * 1000;
-  if (modeOf(dayId) === 'car' || m > 8000) return carLeg(km / (km > 40 ? 80 : 38) * 3600, m, false);
-  const sec = km / 4.5 * 3600; return [sec, m, false, 'foot', sec, 0];
+  const dm = modeOf(dayId);
+  if (dm === 'car' || (dm === 'foot' && m > 8000) || (dm === 'bike' && m > 15000)) return carLeg(estSec('car', km), m, false);
+  return mkLeg(dm, estSec(dm, km), m, false, a, b);
 }
 const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 
 /* ================= chegada ao vivo: "se sair agora, chega às…" ================= */
 const LIVE = {}; let liveBusy = null;
-const liveProf = (to, dayId) => (modeOf(dayId) === 'car' || hav(U.pos, to) * 1.3 > 8) ? 'car' : 'foot';
+const liveProf = (to, dayId) => { const m = legMode(to) || modeOf(dayId), km = hav(U.pos, to) * 1.3; return legMode(to) ? m : m === 'car' || (m === 'foot' && km > 8) || (m === 'bike' && km > 15) ? 'car' : m; };
 // trecho da sua localização atual até o ponto (rota real quando a internet deixa; estimativa enquanto isso)
 function liveLeg(to, dayId) {
   if (!U.pos || !hasLL(to)) return null;
   const prof = liveProf(to, dayId), c = LIVE[to.id];
-  if (c && c.prof === prof && hav(c.p, U.pos) < 0.15 && hav(c.to, to) < 0.02) return prof === 'car' ? carLeg(c.sec, c.m, true) : [c.sec, c.m, true, 'foot', c.sec, 0];
+  if (c && c.prof === prof && hav(c.p, U.pos) < 0.15 && hav(c.to, to) < 0.02) return mkLeg(prof, c.sec, c.m, true, U.pos, to);
   fetchLive(to, prof);
-  return legBetween(U.pos, to, dayId);
+  const km = hav(U.pos, to) * 1.3; return mkLeg(prof, estSec(prof, km), km * 1000, false, U.pos, to);
 }
 async function fetchLive(to, prof) {
   const k = to.id + prof; if (!navigator.onLine || liveBusy === k || (failed['live' + k] && Date.now() - failed['live' + k] < 60000)) return;
   liveBusy = k; const p = { ...U.pos };
   try {
-    const url = `https://routing.openstreetmap.de/routed-${prof}/route/v1/${prof === 'car' ? 'driving' : 'foot'}/${p.lng.toFixed(5)},${p.lat.toFixed(5)};${to.lng.toFixed(5)},${to.lat.toFixed(5)}?overview=false`;
+    const url = `${OSRM_URL(prof)}${p.lng.toFixed(5)},${p.lat.toFixed(5)};${to.lng.toFixed(5)},${to.lat.toFixed(5)}?overview=false`;
     const r = await fetch(url); if (!r.ok) throw 0; const j = await r.json(); if (j.code !== 'Ok' || !j.routes?.[0]) throw 0;
     LIVE[to.id] = { p, to: { lat: to.lat, lng: to.lng }, prof, sec: Math.round(j.routes[0].duration), m: Math.round(j.routes[0].distance) };
   } catch (e) { failed['live' + k] = Date.now(); }
@@ -507,8 +522,8 @@ function ticketsModal() {
 
 /* ================= links de navegação ================= */
 const ll = s => s.lat + ',' + s.lng;
-const gmTo = (s, day = s.day) => `https://www.google.com/maps/dir/?api=1&destination=${ll(s)}&travelmode=${MODE_GM[modeOf(day)] || 'driving'}`;
-const gmLeg = (a, b, day = b.day || a.day) => `https://www.google.com/maps/dir/?api=1&origin=${ll(a)}&destination=${ll(b)}&travelmode=${modeOf(day) === 'foot' && hav(a, b) > 6 ? 'driving' : MODE_GM[modeOf(day)] || 'driving'}`;
+const gmTo = (s, day = s.day) => `https://www.google.com/maps/dir/?api=1&destination=${ll(s)}&travelmode=${MODE_GM[legMode(s) || modeOf(day)] || 'driving'}`;
+const gmLeg = (a, b, day = b.day || a.day) => { const fx = legMode(b), m = fx || modeOf(day), long = !fx && ((m === 'foot' && hav(a, b) > 6) || (m === 'bike' && hav(a, b) > 12)); return `https://www.google.com/maps/dir/?api=1&origin=${ll(a)}&destination=${ll(b)}&travelmode=${long ? 'driving' : MODE_GM[m] || 'driving'}`; };
 // parada anterior do mesmo dia (com local) — origem do trecho
 const prevOf = s => { const l = stopsOf(s.day), i = l.indexOf(s); for (let k = i - 1; k >= 0; k--) if (hasLL(l[k])) return [l[k], k + 1]; return null; };
 const nextOf = s => { const l = stopsOf(s.day), i = l.indexOf(s); for (let k = i + 1; k < l.length; k++) if (hasLL(l[k])) return [l[k], k + 1]; return null; };
@@ -529,6 +544,11 @@ function routeButtons(s, n, c) {
 // trecho até a hospedagem (marca que você foi para lá)
 function homeLink(from, day, label, lg) { const h = stayFor(day); if (!h || !from || !hasLL(from)) return '';
   return `<a class="legl" href="${gmLeg(from, h, day)}" data-at="home" target="_blank" rel="noopener"><b>${label} → ${ico('home', 'sm')}</b><span>${lg ? legTxt(lg, day) : esc(h.name)}</span><em>${ico('nav', 'sm')}Maps</em></a>`; }
+const LM = [['foot', 'walk', 'A pé'], ['bike', 'bike', 'Bike'], ['car', 'car', 'Carro']];
+function legModeSel(s, legs) {
+  const fx = legMode(s), eff = legs[s.id] ? legs[s.id][3] : null;
+  return `<div class="lms" role="group" aria-label="Como ir até ${esc(s.name)}"><span>${fx ? 'Fixado' : 'Ir de'}</span>${LM.map(([m, ic, t]) => `<button class="${fx === m ? 'on' : !fx && eff === m ? 'auto' : ''}" data-act="legm" data-id="${esc(s.id)}" data-m="${m}" aria-pressed="${fx === m}">${ico(ic, 'sm')}${t}</button>`).join('')}${fx ? `<button class="clr" data-act="legm" data-id="${esc(s.id)}" data-m="">Auto</button>` : ''}</div>`;
+}
 function legLink(s, j, legs, cls = 'legl') {
   const p = prevOf(s); if (!p || !hasLL(s)) return '';
   return `<a class="${cls}" href="${gmLeg(p[0], s)}" target="_blank" rel="noopener" aria-label="Trajeto do ponto ${p[1]} ao ${j + 1} no Google Maps"><b>${p[1]} → ${j + 1}</b>${legs[s.id] ? `<span>${legTxt(legs[s.id], s.day)}</span>` : ''}<em>${ico('nav', 'sm')}Maps</em></a>`;
@@ -582,6 +602,13 @@ function drawRoutes() {
   const feats = [];
   for (const id of visibleDays()) {
     const p = stopsOf(id).filter(hasLL); if (p.length < 2) continue;
+    if (hasFixed(id)) { // cada trecho com o seu meio de transporte
+      const dm = modeOf(id);
+      for (let i = 1; i < p.length; i++) { const m = legMode(p[i]) || dm, lk = legKey(m, p[i - 1], p[i]), lr = RT[lk];
+        if (lr) feats.push({ type: 'Feature', properties: { c: dcol(id), o: .95, est: false }, geometry: { type: 'LineString', coordinates: lr.g } });
+        else { feats.push({ type: 'Feature', properties: { c: dcol(id), o: .8, est: true }, geometry: { type: 'LineString', coordinates: [[p[i - 1].lng, p[i - 1].lat], [p[i].lng, p[i].lat]] } }); if (navigator.onLine) fetchRoute(lk); } }
+      continue;
+    }
     const k = routeKey(id), r = RT[k];
     if (r) feats.push({ type: 'Feature', properties: { c: dcol(id), o: .95, est: false }, geometry: { type: 'LineString', coordinates: r.g } });
     else { feats.push({ type: 'Feature', properties: { c: dcol(id), o: .8, est: true }, geometry: { type: 'LineString', coordinates: p.map(s => [s.lng, s.lat]) } }); if (navigator.onLine) fetchRoute(k); }
@@ -862,8 +889,8 @@ function renderRoteiro() {
   h += ds.map(d => {
     const i = dayIdx(d.id), c = dcol(d.id), list = stopsOf(d.id), legs = legsOf(d.id), m = modeOf(d.id), url = gmDay(list);
     const sc = schedule(d.id), wxc = wxChip(d.id, false);
-    return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}</small>${list.length ? `<small class="dsum">${sc.leave != null ? 'Sai ' + hm(sc.leave) + ' da hospedagem' : hm(sc.start)} → ${sc.back != null ? 'volta ' + hm(sc.back) : hm(sc.end) + (stayFor(d.id) && !returnsHome(d.id) ? ' (sem volta)' : '')} · ${fmtDur(sc.visit)} nos lugares${sc.travel ? ' · ' + fmtDur(sc.travel) + ' de deslocamento' + (modeOf(d.id) === 'car' ? ' (com espera)' : '') : ''}</small>` : ''}${wxc ? `<div class="dayline" style="margin:6px 0 0">${wxc}</div>` : (wxChip(d.id, true) ? `<div class="dayline" style="margin:6px 0 0">${wxChip(d.id, true)}</div>` : '')}</div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
-    <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${s.time ? esc(s.time) : '≈ ' + hm(sc.by[s.id].arr)} · ${sc.by[s.id].auto ? '≈ ' : ''}${fmtDur(sc.by[s.id].dur)} no local${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small>${sc.by[s.id].hw && sc.by[s.id].hw.lvl !== 'ok' ? urgPill(sc.by[s.id].hw) : sc.by[s.id].hw ? `<small class="hrs">${esc(sc.by[s.id].hw.msg)}</small>` : ''}${sc.by[s.id].late ? `<small class="late">Chega ${fmtDur(sc.by[s.id].late)} depois do horário marcado</small>` : ''}${tkBadge(s)}</button>${wkImg(s, 'sth')}<span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
+    return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}</small>${list.length ? `<small class="dsum">${sc.leave != null ? 'Sai ' + hm(sc.leave) + ' da hospedagem' : hm(sc.start)} → ${sc.back != null ? 'volta ' + hm(sc.back) : hm(sc.end) + (stayFor(d.id) && !returnsHome(d.id) ? ' (sem volta)' : '')} · ${fmtDur(sc.visit)} nos lugares${sc.travel ? ' · ' + fmtDur(sc.travel) + ' de deslocamento' + (modeOf(d.id) === 'car' ? ' (com espera)' : modeOf(d.id) === 'bike' ? ' (com estações)' : '') : ''}</small>` : ''}${wxc ? `<div class="dayline" style="margin:6px 0 0">${wxc}</div>` : (wxChip(d.id, true) ? `<div class="dayline" style="margin:6px 0 0">${wxChip(d.id, true)}</div>` : '')}</div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
+    <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}${legModeSel(s, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${s.time ? esc(s.time) : '≈ ' + hm(sc.by[s.id].arr)} · ${sc.by[s.id].auto ? '≈ ' : ''}${fmtDur(sc.by[s.id].dur)} no local${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small>${sc.by[s.id].hw && sc.by[s.id].hw.lvl !== 'ok' ? urgPill(sc.by[s.id].hw) : sc.by[s.id].hw ? `<small class="hrs">${esc(sc.by[s.id].hw.msg)}</small>` : ''}${sc.by[s.id].late ? `<small class="late">Chega ${fmtDur(sc.by[s.id].late)} depois do horário marcado</small>` : ''}${tkBadge(s)}</button>${wkImg(s, 'sth')}<span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
     ${dayAlerts(d.id) ? `<div style="padding:4px 14px 0">${dayAlerts(d.id)}</div>` : ''}${rainAlert(d.id) ? `<div style="padding:0 14px">${rainAlert(d.id)}</div>` : ''}<div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
   }).join('');
   h += `<div class="btns fill">${one ? `<button class="btn line" data-act="view" data-id="all">Ver todos os dias</button>` : ''}<button class="btn line" data-act="addday">${ico('plus')}Adicionar dia</button></div>
@@ -1084,7 +1111,7 @@ function closePlaceSilent() { U.place = null; if (dropMarker) { dropMarker.remov
 const b64u = bytes => { let s = ''; bytes.forEach(b => s += String.fromCharCode(b)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
 const unb64u = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; const bin = atob(s); return Uint8Array.from(bin, c => c.charCodeAt(0)); };
 async function packTrip(withExp) {
-  const o = { v: 2, t: D.trip, d: D.days, s: D.stops.map(({ id, day, order, name, cat, time, note, lat, lng, addr, dur, tk, tkurl, tkcode, open, close, last, offd, u }) => ({ id, day, order, name, cat, time, note, lat, lng, addr, dur, tk, tkurl, tkcode, open, close, last, offd, u })), x: D.del };
+  const o = { v: 2, t: D.trip, d: D.days, s: D.stops.map(({ id, day, order, name, cat, time, note, lat, lng, addr, dur, tk, tkurl, tkcode, open, close, last, offd, legm, u }) => ({ id, day, order, name, cat, time, note, lat, lng, addr, dur, tk, tkurl, tkcode, open, close, last, offd, legm, u })), x: D.del };
   o.h = stays(); if (withExp) o.e = D.exps;
   const json = JSON.stringify(o);
   try { const buf = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer(); return 'z' + b64u(new Uint8Array(buf)); }
@@ -1098,9 +1125,9 @@ async function unpackTrip(code) {
 function sanitize(o) {
   if (!o || typeof o !== 'object') throw new Error('inválido');
   const t = o.t || o.trip || {};
-  const cleanStop = s => ({ id: str(s.id, 40), day: str(s.day, 40), order: num(s.order), name: str(s.name, 80), cat: CATS[s.cat] ? s.cat : 'outro', time: /^\d\d:\d\d$/.test(s.time) ? s.time : '', note: str(s.note, 500), lat: Number.isFinite(+s.lat) && s.lat !== null ? +s.lat : undefined, lng: Number.isFinite(+s.lng) && s.lng !== null ? +s.lng : undefined, addr: str(s.addr, 160), dur: Math.max(0, Math.min(900, Math.round(num(s.dur)))) || undefined, tk: TK[s.tk] ? s.tk : undefined, tkurl: safeUrl(str(s.tkurl, 300)) || undefined, tkcode: str(s.tkcode, 80) || undefined, open: /^\d\d:\d\d$/.test(s.open) ? s.open : undefined, close: /^\d\d:\d\d$/.test(s.close) ? s.close : undefined, last: /^\d\d:\d\d$/.test(s.last) ? s.last : undefined, offd: Array.isArray(s.offd) ? s.offd.filter(x => Number.isInteger(x) && x >= 0 && x <= 6).slice(0, 7) : undefined, u: num(s.u) });
+  const cleanStop = s => ({ id: str(s.id, 40), day: str(s.day, 40), order: num(s.order), name: str(s.name, 80), cat: CATS[s.cat] ? s.cat : 'outro', time: /^\d\d:\d\d$/.test(s.time) ? s.time : '', note: str(s.note, 500), lat: Number.isFinite(+s.lat) && s.lat !== null ? +s.lat : undefined, lng: Number.isFinite(+s.lng) && s.lng !== null ? +s.lng : undefined, addr: str(s.addr, 160), dur: Math.max(0, Math.min(900, Math.round(num(s.dur)))) || undefined, tk: TK[s.tk] ? s.tk : undefined, tkurl: safeUrl(str(s.tkurl, 300)) || undefined, tkcode: str(s.tkcode, 80) || undefined, open: /^\d\d:\d\d$/.test(s.open) ? s.open : undefined, close: /^\d\d:\d\d$/.test(s.close) ? s.close : undefined, last: /^\d\d:\d\d$/.test(s.last) ? s.last : undefined, offd: Array.isArray(s.offd) ? s.offd.filter(x => Number.isInteger(x) && x >= 0 && x <= 6).slice(0, 7) : undefined, legm: MODES.includes(s.legm) ? s.legm : undefined, u: num(s.u) });
   return {
-    trip: { name: str(t.name, 60) || 'Viagem', people: [str(t.people?.[0], 24) || 'Eu', str(t.people?.[1], 24) || 'Acompanhante'], budget: num(t.budget), mode: t.mode === 'car' ? 'car' : 'foot', wait: Number.isFinite(+t.wait) ? Math.max(0, Math.min(30, +t.wait)) : 8, traffic: TRAFFIC[t.traffic] ? t.traffic : 'normal', u: num(t.u) },
+    trip: { name: str(t.name, 60) || 'Viagem', people: [str(t.people?.[0], 24) || 'Eu', str(t.people?.[1], 24) || 'Acompanhante'], budget: num(t.budget), mode: MODES.includes(t.mode) ? t.mode : 'foot', wait: Number.isFinite(+t.wait) ? Math.max(0, Math.min(30, +t.wait)) : 8, traffic: TRAFFIC[t.traffic] ? t.traffic : 'normal', u: num(t.u) },
     days: (o.d || o.days || []).filter(d => d && d.id).map(d => ({ id: str(d.id, 40), date: pdate(d.date) ? d.date : '', title: str(d.title, 50), mode: d.mode === 'foot' ? 'foot' : d.mode === 'car' ? 'car' : undefined, ret: typeof d.ret === 'boolean' ? d.ret : undefined, u: num(d.u) })),
     stops: (o.s || o.stops || []).filter(s => s && s.id).map(cleanStop).map(s => { if (!(hasLL(s))) { delete s.lat; delete s.lng; } return s; }),
     exps: (o.e || o.exps) ? (o.e || o.exps).filter(x => x && x.id).map(x => ({ id: str(x.id, 40), desc: str(x.desc, 60), amount: Math.round(num(x.amount) * 100) / 100, cat: ECATS[x.cat] ? x.cat : 'outro', payer: x.payer === 1 ? 1 : 0, split: ['p0', 'p1'].includes(x.split) ? x.split : 'both', day: str(x.day, 40), at: num(x.at), u: num(x.u) })) : null,
@@ -1123,7 +1150,7 @@ function tripText(o = {}) {
   L.push(`ROTEIRO: ${D.trip.name}`);
   const d0 = ds.find(d => d.date)?.date, d1 = [...ds].reverse().find(d => d.date)?.date;
   if (d0) L.push(`Período: ${fmtDay(d0, { day: 'numeric', month: 'long' })} a ${fmtDay(d1, { day: 'numeric', month: 'long', year: 'numeric' })} (${ds.length} ${ds.length === 1 ? 'dia' : 'dias'})`);
-  L.push(`Viajantes: ${people().join(' e ')} · Deslocamento preferido: ${modeOf() === 'car' ? 'carro' : 'a pé'}`);
+  L.push(`Viajantes: ${people().join(' e ')} · Deslocamento preferido: ${({ car: 'carro/Uber', bike: 'bicicleta (Bike Itaú)', foot: 'a pé' })[modeOf()]}`);
   const ss = stays().filter(hasLL);
   if (ss.length) L.push('Hospedagem: ' + ss.map(h => `${h.name}${h.addr ? ' (' + h.addr.replace(/ · /g, ', ') + ')' : ''}${h.from || h.to ? ` – de ${h.from ? fmtDay(h.from, { day: 'numeric', month: 'short' }) : 'início'} a ${h.to ? fmtDay(h.to, { day: 'numeric', month: 'short' }) : 'fim'}` : ''}`).join('; '));
   ds.forEach((d, i) => {
@@ -1251,7 +1278,7 @@ document.addEventListener('click', async e => {
       if (b.dataset.other) { editStop(s); } else { upsert('stops', s); closePlaceSilent(); U.sel = s.id; commit(); setSnap('half'); toast(`Adicionado ao Dia ${dayIdx(s.day) + 1}`); } break; }
     case 'up': case 'down': { const s = D.stops.find(x => x.id === id); if (!s) break; const l = stopsOf(s.day), i = l.indexOf(s), j = a === 'up' ? i - 1 : i + 1; if (j < 0 || j >= l.length) break;
       l.forEach((x, k) => x.order = k); [l[i].order, l[j].order] = [j, i]; touch(l[i]); touch(l[j]); commit(); break; }
-    case 'mode': if (D.trip.mode !== b.dataset.m) { D.trip.mode = b.dataset.m; touch(D.trip); commit(); toast(b.dataset.m === 'car' ? `Carro/Uber: tempos com trânsito + ${carWait()} min de espera` : 'Trajetos a pé'); } break;
+    case 'mode': if (D.trip.mode !== b.dataset.m) { D.trip.mode = b.dataset.m; touch(D.trip); commit(); toast(b.dataset.m === 'car' ? `Carro/Uber: tempos com trânsito + ${carWait()} min de espera` : b.dataset.m === 'bike' ? 'Bike: tempo pedalando + caminhada até as estações' : 'Trajetos a pé'); if (b.dataset.m === 'bike' && !BK.st.length) loadBikes(true); } break;
     case 'pick': startPick(); break;
     case 'acpick': { const l = b.closest('.ac')?._list; if (l && l[+b.dataset.i]) pickAny(b.dataset.k || 'stop', l[+b.dataset.i]); break; }
     case 'pickcancel': endPick(); editStop(draft); break;
@@ -1273,6 +1300,7 @@ document.addEventListener('click', async e => {
     case 'tickets': ticketsModal(); break;
     case 'ohuse': { readStopKeep(); const c = OH[ohKey(draft)], r = c && parseOH(c.oh, weekdayOf(draft.day)); if (r && !r.closed) { draft.open = r.open; draft.close = r.close; } editStop(draft); break; }
     case 'bike': openBike(id); break;
+    case 'legm': { const st = D.stops.find(x => x.id === id); if (st) { const m = b.dataset.m; st.legm = m && st.legm !== m ? m : undefined; touch(st); commit(); toast(st.legm ? `Trecho fixado: ${({ foot: 'a pé', bike: 'de bicicleta', car: 'de carro/Uber' })[st.legm]}` : 'Trecho voltou ao automático (segue o botão do mapa)'); if (st.legm === 'bike' && !BK.st.length) loadBikes(true); } break; }
     case 'live': locate(true); toast('Procurando sua localização…'); break;
     case 'wkhide': { const s = D.stops.find(x => x.id === id); if (s) { WK[wkKey(s)] = { hide: true, at: Date.now() }; saveWK(); renderSheet(); toast('Foto e resumo ocultados'); } break; }
     case 'tkok': case 'tkbuy': case 'tkno': { const s = D.stops.find(x => x.id === id); if (s) { s.tk = a === 'tkok' ? 'ok' : a === 'tkbuy' ? 'buy' : 'no'; touch(s); commit(); if (!$('#modal').hidden && a === 'tkok') ticketsModal(); toast(a === 'tkok' ? 'Ingresso marcado como comprado' : a === 'tkbuy' ? 'Adicionado aos ingressos para comprar' : 'Ok, sem ingresso'); } break; }
