@@ -81,19 +81,30 @@ async function fetchRoute(key) {
   } catch (e) { failed[key] = Date.now(); pending.delete(key); return; } pending.delete(key);
   drawRoutes(); if (U.tab === 'hoje' || U.tab === 'roteiro') renderSheet();
 }
+// tempo realista de carro no Rio: rota sem trânsito × fator de trânsito + espera pelo Uber/táxi
+const TRAFFIC = { leve: 1.25, normal: 1.5, pesado: 1.9 }, TRAFFIC_TX = { leve: 'Leve', normal: 'Normal', pesado: 'Pesado' };
+const carWait = () => Number.isFinite(+D.trip.wait) ? +D.trip.wait : 8;
+const carLeg = (freeSec, meters, real) => {
+  const km = meters / 1000, f = TRAFFIC[D.trip.traffic] || TRAFFIC.normal, fx = km > 40 ? 1 + (f - 1) * 0.4 : f; // estrada sofre menos que a cidade
+  const drive = Math.round(freeSec * fx), wait = carWait() * 60;
+  return [drive + wait, meters, real, 'car', drive, wait];
+};
 function legsOf(id) {
-  const p = stopsOf(id).filter(hasLL), k = routeKey(id), r = k && RT[k];
-  const out = {}; // stopId -> [sec, meters, real]
+  const p = stopsOf(id).filter(hasLL), k = routeKey(id), r = k && RT[k], car = modeOf(id) === 'car';
+  const out = {}; // stopId -> [total s, metros, rota real?, 'car'|'foot', s dirigindo, s esperando]
   for (let i = 1; i < p.length; i++) {
-    if (r && r.legs[i - 1]) out[p[i].id] = [r.legs[i - 1][0], r.legs[i - 1][1], true];
-    else { const km = hav(p[i - 1], p[i]) * 1.3; out[p[i].id] = [km / (modeOf(id) === 'foot' ? 4.5 : modeOf(id) === 'transit' ? 18 : 30) * 3600, km * 1000, false]; }
-    // trechos longos (outra cidade): ninguém vai a pé — estima de carro/ônibus
-    const l = out[p[i].id]; if (modeOf(id) === 'foot' && l[1] > 8000) { const km = l[1] / 1000; out[p[i].id] = [km / (km > 40 ? 65 : 25) * 3600, l[1], false, 'car']; }
+    let sec, m, real;
+    if (r && r.legs[i - 1]) { sec = r.legs[i - 1][0]; m = r.legs[i - 1][1]; real = true; }
+    else { const km = hav(p[i - 1], p[i]) * 1.3; m = km * 1000; real = false; sec = km / (car ? (km > 40 ? 80 : 38) : 4.5) * 3600; }
+    if (car) out[p[i].id] = carLeg(sec, m, real);
+    // a pé, trecho longo (outra cidade/bairro distante): vai de carro/ônibus
+    else if (m > 8000) { const km = m / 1000; out[p[i].id] = carLeg(km / (km > 40 ? 80 : 38) * 3600, m, false); }
+    else out[p[i].id] = [sec, m, real, 'foot', sec, 0];
   }
   return out;
 }
 const MODE_ICO = { car: 'car', foot: 'walk', transit: 'bus' }, MODE_GM = { car: 'driving', foot: 'walking', transit: 'transit' };
-const legTxt = (l, id) => !l ? '' : l[3] === 'car' ? `${ico('car', 'sm')}≈ ${fmtMin(l[0])} de carro/ônibus · ${fmtKm(l[1] / 1000)}` : `${ico(MODE_ICO[modeOf(id)] || 'car', 'sm')}${l[2] ? '' : '≈ '}${fmtMin(l[0])} · ${fmtKm(l[1] / 1000)}`;
+const legTxt = (l, id) => !l ? '' : l[3] === 'car' ? `${ico('car', 'sm')}≈ ${fmtMin(l[0])} · ${fmtMin(l[4])} carro${l[5] ? ' + ' + Math.round(l[5] / 60) + ' min espera' : ''} · ${fmtKm(l[1] / 1000)}` : `${ico('walk', 'sm')}${l[2] ? '' : '≈ '}${fmtMin(l[0])} a pé · ${fmtKm(l[1] / 1000)}`;
 
 /* ================= agenda automática: tempo em cada lugar + deslocamento ================= */
 const norm = t => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -640,7 +651,7 @@ function renderRoteiro() {
   h += ds.map(d => {
     const i = dayIdx(d.id), c = dcol(d.id), list = stopsOf(d.id), legs = legsOf(d.id), m = modeOf(d.id), url = gmDay(list);
     const sc = schedule(d.id), wxc = wxChip(d.id, false);
-    return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}</small>${list.length ? `<small class="dsum">${hm(sc.start)} → ${hm(sc.end)} · ${fmtDur(sc.visit)} nos lugares${sc.travel ? ' · ' + fmtDur(sc.travel) + ' de deslocamento' : ''}</small>` : ''}${wxc ? `<div class="dayline" style="margin:6px 0 0">${wxc}</div>` : (wxChip(d.id, true) ? `<div class="dayline" style="margin:6px 0 0">${wxChip(d.id, true)}</div>` : '')}</div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
+    return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}</small>${list.length ? `<small class="dsum">${hm(sc.start)} → ${hm(sc.end)} · ${fmtDur(sc.visit)} nos lugares${sc.travel ? ' · ' + fmtDur(sc.travel) + ' de deslocamento' + (modeOf(d.id) === 'car' ? ' (com espera)' : '') : ''}</small>` : ''}${wxc ? `<div class="dayline" style="margin:6px 0 0">${wxc}</div>` : (wxChip(d.id, true) ? `<div class="dayline" style="margin:6px 0 0">${wxChip(d.id, true)}</div>` : '')}</div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
     <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${s.time ? esc(s.time) : '≈ ' + hm(sc.by[s.id].arr)} · ${sc.by[s.id].auto ? '≈ ' : ''}${fmtDur(sc.by[s.id].dur)} no local${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small>${sc.by[s.id].hw && sc.by[s.id].hw.lvl !== 'ok' ? urgPill(sc.by[s.id].hw) : sc.by[s.id].hw ? `<small class="hrs">${esc(sc.by[s.id].hw.msg)}</small>` : ''}${sc.by[s.id].late ? `<small class="late">Chega ${fmtDur(sc.by[s.id].late)} depois do horário marcado</small>` : ''}${tkBadge(s)}</button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
     ${dayAlerts(d.id) ? `<div style="padding:4px 14px 0">${dayAlerts(d.id)}</div>` : ''}${rainAlert(d.id) ? `<div style="padding:0 14px">${rainAlert(d.id)}</div>` : ''}<div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
   }).join('');
@@ -678,7 +689,7 @@ function renderMais() {
   if (D.created) h += `<button class="li" data-act="share"><span class="lic">${ico('share')}</span><span><b>Enviar roteiro para alguém</b><small>Link que abre o roteiro no celular da outra pessoa</small></span>${ico('chev', 'chev')}</button>
     <button class="li" data-act="offline"><span class="lic">${ico('cloud')}</span><span><b>Salvar mapas para usar offline</b><small>Baixa o mapa das regiões do roteiro</small></span>${ico('chev', 'chev')}</button>`;
   h += `</div>`;
-  if (D.created) h += `<div class="sec"><h3>Viagem</h3></div><div class="list"><button class="li" data-act="trip"><span class="lic">${ico('gear')}</span><span><b>Nome, pessoas e orçamento</b><small>${esc(people().join(' e '))}${D.trip.budget ? ' · ' + brl(D.trip.budget) : ''}</small></span>${ico('chev', 'chev')}</button>
+  if (D.created) h += `<div class="sec"><h3>Viagem</h3></div><div class="list"><button class="li" data-act="trip"><span class="lic">${ico('gear')}</span><span><b>Viagem, pessoas, orçamento e trânsito</b><small>${esc(people().join(' e '))}${D.trip.budget ? ' · ' + brl(D.trip.budget) : ''} · Uber ${carWait()} min · trânsito ${TRAFFIC_TX[D.trip.traffic || 'normal'].toLowerCase()}</small></span>${ico('chev', 'chev')}</button>
     <button class="li" data-act="stays"><span class="lic">${ico('home')}</span><span><b>Hospedagem</b><small>${stays().length ? esc(stays().map(h => h.name).join(' · ')) : 'Onde vocês vão ficar'}</small></span>${ico('chev', 'chev')}</button>
     <div class="li" style="flex-wrap:wrap;cursor:default"><span class="lic">${ico('layers')}</span><span><b>Tipo de mapa</b><small>Toque para trocar: muda na hora</small></span><div class="layerrow">${layerTiles()}</div></div></div>`;
   h += `<div class="sec"><h3>Dados</h3></div><div class="list">${D.created ? `<button class="li" data-act="export"><span class="lic">${ico('download')}</span><span><b>Baixar cópia de segurança</b><small>Arquivo com todo o roteiro e gastos</small></span>${ico('chev', 'chev')}</button>` : ''}
@@ -834,6 +845,8 @@ function editTrip() {
   const t = D.trip, p = people();
   modal(`<h2>Viagem</h2><form id="fTrip"><label class="f">Nome da viagem<input name="tname" maxlength="60" value="${esc(t.name || '')}"></label>
   <div class="g2"><label class="f">Pessoa 1<input name="p0" maxlength="24" value="${esc(p[0])}"></label><label class="f">Pessoa 2<input name="p1" maxlength="24" value="${esc(p[1])}"></label></div>
+  <div class="g2"><label class="f">Espera pelo Uber/táxi<select name="wait">${[0, 5, 8, 10, 15, 20].map(v => `<option value="${v}" ${carWait() === v ? 'selected' : ''}>${v ? v + ' min' : 'Carro próprio (0)'}</option>`).join('')}</select></label><label class="f">Trânsito<select name="traffic">${Object.entries(TRAFFIC_TX).map(([k, v]) => `<option value="${k}" ${(D.trip.traffic || 'normal') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
+  <p class="tiny mut" style="margin:-4px 0 12px">Usados no modo Carro/Uber: o tempo de cada trecho soma o trânsito e a espera pelo motorista.</p>
   <label class="f">Orçamento total (R$)<input name="budget" inputmode="decimal" value="${t.budget ? String(t.budget).replace('.', ',') : ''}" placeholder="Ex.: 3000"></label>
   <div class="btns fill"><button class="btn pri">Salvar</button></div></form>`);
 }
@@ -870,7 +883,7 @@ function sanitize(o) {
   const t = o.t || o.trip || {};
   const cleanStop = s => ({ id: str(s.id, 40), day: str(s.day, 40), order: num(s.order), name: str(s.name, 80), cat: CATS[s.cat] ? s.cat : 'outro', time: /^\d\d:\d\d$/.test(s.time) ? s.time : '', note: str(s.note, 500), lat: Number.isFinite(+s.lat) && s.lat !== null ? +s.lat : undefined, lng: Number.isFinite(+s.lng) && s.lng !== null ? +s.lng : undefined, addr: str(s.addr, 160), dur: Math.max(0, Math.min(900, Math.round(num(s.dur)))) || undefined, tk: TK[s.tk] ? s.tk : undefined, tkurl: safeUrl(str(s.tkurl, 300)) || undefined, tkcode: str(s.tkcode, 80) || undefined, open: /^\d\d:\d\d$/.test(s.open) ? s.open : undefined, close: /^\d\d:\d\d$/.test(s.close) ? s.close : undefined, last: /^\d\d:\d\d$/.test(s.last) ? s.last : undefined, offd: Array.isArray(s.offd) ? s.offd.filter(x => Number.isInteger(x) && x >= 0 && x <= 6).slice(0, 7) : undefined, u: num(s.u) });
   return {
-    trip: { name: str(t.name, 60) || 'Viagem', people: [str(t.people?.[0], 24) || 'Eu', str(t.people?.[1], 24) || 'Acompanhante'], budget: num(t.budget), mode: t.mode === 'car' ? 'car' : 'foot', u: num(t.u) },
+    trip: { name: str(t.name, 60) || 'Viagem', people: [str(t.people?.[0], 24) || 'Eu', str(t.people?.[1], 24) || 'Acompanhante'], budget: num(t.budget), mode: t.mode === 'car' ? 'car' : 'foot', wait: Number.isFinite(+t.wait) ? Math.max(0, Math.min(30, +t.wait)) : 8, traffic: TRAFFIC[t.traffic] ? t.traffic : 'normal', u: num(t.u) },
     days: (o.d || o.days || []).filter(d => d && d.id).map(d => ({ id: str(d.id, 40), date: pdate(d.date) ? d.date : '', title: str(d.title, 50), mode: d.mode === 'foot' ? 'foot' : d.mode === 'car' ? 'car' : undefined, u: num(d.u) })),
     stops: (o.s || o.stops || []).filter(s => s && s.id).map(cleanStop).map(s => { if (!(hasLL(s))) { delete s.lat; delete s.lng; } return s; }),
     exps: (o.e || o.exps) ? (o.e || o.exps).filter(x => x && x.id).map(x => ({ id: str(x.id, 40), desc: str(x.desc, 60), amount: Math.round(num(x.amount) * 100) / 100, cat: ECATS[x.cat] ? x.cat : 'outro', payer: x.payer === 1 ? 1 : 0, split: ['p0', 'p1'].includes(x.split) ? x.split : 'both', day: str(x.day, 40), at: num(x.at), u: num(x.u) })) : null,
@@ -1018,7 +1031,7 @@ document.addEventListener('click', async e => {
       if (b.dataset.other) { editStop(s); } else { upsert('stops', s); closePlaceSilent(); U.sel = s.id; commit(); setSnap('half'); toast(`Adicionado ao Dia ${dayIdx(s.day) + 1}`); } break; }
     case 'up': case 'down': { const s = D.stops.find(x => x.id === id); if (!s) break; const l = stopsOf(s.day), i = l.indexOf(s), j = a === 'up' ? i - 1 : i + 1; if (j < 0 || j >= l.length) break;
       l.forEach((x, k) => x.order = k); [l[i].order, l[j].order] = [j, i]; touch(l[i]); touch(l[j]); commit(); break; }
-    case 'mode': if (D.trip.mode !== b.dataset.m) { D.trip.mode = b.dataset.m; touch(D.trip); commit(); toast(b.dataset.m === 'car' ? 'Trajetos de carro' : 'Trajetos a pé'); } break;
+    case 'mode': if (D.trip.mode !== b.dataset.m) { D.trip.mode = b.dataset.m; touch(D.trip); commit(); toast(b.dataset.m === 'car' ? `Carro/Uber: tempos com trânsito + ${carWait()} min de espera` : 'Trajetos a pé'); } break;
     case 'pick': startPick(); break;
     case 'acpick': { const l = b.closest('.ac')?._list; if (l && l[+b.dataset.i]) pickAny(b.dataset.k || 'stop', l[+b.dataset.i]); break; }
     case 'pickcancel': endPick(); editStop(draft); break;
@@ -1090,7 +1103,7 @@ document.addEventListener('submit', e => {
   if (fid === 'fStay') { readStayKeep(); if (!hasLL(draftStay)) { toast('Busque o endereço da hospedagem'); return; } if (!draftStay.name) { toast('Dê um nome'); return; }
     const h = { ...draftStay }; delete h._auto; upsert('stays', h); mclose(); commit(); toast('Hospedagem salva: aparece em todos os dias'); return; }
   if (fid === 'fDay') { const d = dayOf(f.xid.value); if (d) { d.title = f.title.value.trim(); d.date = f.date.value; touch(d); } mclose(); commit(); return; }
-  if (fid === 'fTrip') { D.trip = touch({ ...D.trip, name: f.tname.value.trim() || D.trip.name, people: [f.p0.value.trim() || 'Eu', f.p1.value.trim() || 'Acompanhante'], budget: money(f.budget.value) }); mclose(); commit(); return; }
+  if (fid === 'fTrip') { D.trip = touch({ ...D.trip, name: f.tname.value.trim() || D.trip.name, people: [f.p0.value.trim() || 'Eu', f.p1.value.trim() || 'Acompanhante'], budget: money(f.budget.value), wait: +f.wait.value, traffic: TRAFFIC[f.traffic.value] ? f.traffic.value : 'normal' }); mclose(); commit(); return; }
 });
 document.addEventListener('change', async e => {
   if (e.target.dataset && e.target.dataset.txt) { TXT_OPTS[e.target.dataset.txt] = e.target.checked; const p = $('#txtPrev'); if (p) p.value = tripText(TXT_OPTS); return; }
