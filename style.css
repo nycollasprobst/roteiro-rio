@@ -387,3 +387,5 @@ h1,h2,h3,.num{font-family:var(--head);margin:0;letter-spacing:-.01em;line-height
 .lms button.auto{border-color:color-mix(in srgb,var(--c) 45%,var(--line));color:var(--c);background:#fff}
 .lms button.on{background:var(--c);color:#fff}
 .lms button.clr{background:none;color:var(--mut);text-decoration:underline;padding:0 6px}
+.homeuber{margin-top:6px;width:100%;justify-content:center}
+.hlw{min-width:0;display:flex;flex-direction:column}

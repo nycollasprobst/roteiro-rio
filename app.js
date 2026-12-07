@@ -267,12 +267,14 @@ function schedule(dayId) {
   const pi = dayIdx(dayId), prev = pi > 0 ? stayFor(days()[pi - 1].id) : null, from = prev && stay && prev.id !== stay.id ? prev : stay;
   res.leaveStay = from;
   if (from && fLL && first) { res.leaveLeg = legBetween(from, fLL, dayId); res.leave = first.arr - Math.round(res.leaveLeg[0] / 60); res.travel += Math.round(res.leaveLeg[0] / 60); }
-  if (stay && lLL && last && returnsHome(dayId)) { res.backLeg = legBetween(lLL, stay, dayId); res.back = last.dep + Math.round(res.backLeg[0] / 60); res.travel += Math.round(res.backLeg[0] / 60); }
+  if (stay && lLL && last && returnsHome(dayId)) { res.backLeg = uberLeg(lLL, stay); res.back = last.dep + Math.round(res.backLeg[0] / 60); res.travel += Math.round(res.backLeg[0] / 60); }
   return res;
 }
 // volta para a hospedagem? padrão: sim, menos no último dia da viagem
 const returnsHome = dayId => { const d = dayOf(dayId); if (d && typeof d.ret === 'boolean') return d.ret; return dayIdx(dayId) < days().length - 1; };
 // trecho entre a hospedagem e um ponto (mesmo critério de tempo dos outros trechos)
+// volta para a hospedagem no fim do dia: sempre de Uber (trânsito + espera)
+const uberLeg = (a, b) => { const km = hav(a, b) * 1.3; return carLeg(estSec('car', km), km * 1000, false); };
 function legBetween(a, b, dayId) {
   const km = hav(a, b) * 1.3, m = km * 1000;
   const dm = modeOf(dayId);
@@ -543,7 +545,7 @@ function routeButtons(s, n, c) {
 }
 // trecho até a hospedagem (marca que você foi para lá)
 function homeLink(from, day, label, lg) { const h = stayFor(day); if (!h || !from || !hasLL(from)) return '';
-  return `<a class="legl" href="${gmLeg(from, h, day)}" data-at="home" target="_blank" rel="noopener"><b>${label} → ${ico('home', 'sm')}</b><span>${lg ? legTxt(lg, day) : esc(h.name)}</span><em>${ico('nav', 'sm')}Maps</em></a>`; }
+  return `<div class="hlw"><a class="legl" href="${gmLeg(from, { ...h, legm: 'car' }, day)}" data-at="home" target="_blank" rel="noopener"><b>${label} → ${ico('home', 'sm')}</b><span>${legTxt(lg || uberLeg(from, h), day)}</span><em>${ico('nav', 'sm')}Maps</em></a><a class="btn uber sm homeuber" href="${uberTo(h)}" data-at="home" target="_blank" rel="noopener">${ico('car', 'sm')}Uber para a hospedagem</a></div>`; }
 const LM = [['foot', 'walk', 'A pé'], ['bike', 'bike', 'Bike'], ['car', 'car', 'Carro']];
 function legModeSel(s, legs) {
   const fx = legMode(s), eff = legs[s.id] ? legs[s.id][3] : null;
@@ -1162,7 +1164,7 @@ function tripText(o = {}) {
       L.push(`${j + 1}. ${s.time ? s.time + ' – ' : ''}${s.name} (${CATS[s.cat]?.[0] || 'Outro'}, ~${fmtDur(durOf(s))} no local)${s.tk === 'buy' ? ' [ingresso: falta comprar]' : s.tk === 'ok' ? ' [ingresso comprado]' : ''}${(() => { const h = hoursOf(s); return !h ? '' : h.closed ? ' [fechado neste dia]' : h.close ? ` [aberto ${h.open || '?'}–${h.close}${h.last ? ', última entrada ' + h.last : ''}]` : ''; })()}${o.addr && s.addr ? ' – ' + s.addr.replace(/ · /g, ', ') : ''}`);
       if (o.notes && s.note) L.push(`   Nota: ${s.note}`);
     });
-    if (scx.back != null) L.push(`Volta à hospedagem: chegada ~${hm(scx.back)}`);
+    if (scx.back != null) L.push(`Volta à hospedagem de Uber: chegada ~${hm(scx.back)}`);
   });
   if (o.exp && D.exps.length) { const tot = D.exps.reduce((a, x) => a + num(x.amount), 0); L.push('', `GASTOS ATÉ AGORA: ${brl(tot)}${D.trip.budget ? ' de um orçamento de ' + brl(D.trip.budget) : ''}`); }
   return L.join('\n');
