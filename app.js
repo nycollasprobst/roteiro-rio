@@ -266,6 +266,106 @@ function legBetween(a, b, dayId) {
 }
 const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 
+/* ================= chegada ao vivo: "se sair agora, chega às…" ================= */
+const LIVE = {}; let liveBusy = null;
+const liveProf = (to, dayId) => (modeOf(dayId) === 'car' || hav(U.pos, to) * 1.3 > 8) ? 'car' : 'foot';
+// trecho da sua localização atual até o ponto (rota real quando a internet deixa; estimativa enquanto isso)
+function liveLeg(to, dayId) {
+  if (!U.pos || !hasLL(to)) return null;
+  const prof = liveProf(to, dayId), c = LIVE[to.id];
+  if (c && c.prof === prof && hav(c.p, U.pos) < 0.15 && hav(c.to, to) < 0.02) return prof === 'car' ? carLeg(c.sec, c.m, true) : [c.sec, c.m, true, 'foot', c.sec, 0];
+  fetchLive(to, prof);
+  return legBetween(U.pos, to, dayId);
+}
+async function fetchLive(to, prof) {
+  const k = to.id + prof; if (!navigator.onLine || liveBusy === k || (failed['live' + k] && Date.now() - failed['live' + k] < 60000)) return;
+  liveBusy = k; const p = { ...U.pos };
+  try {
+    const url = `https://routing.openstreetmap.de/routed-${prof}/route/v1/${prof === 'car' ? 'driving' : 'foot'}/${p.lng.toFixed(5)},${p.lat.toFixed(5)};${to.lng.toFixed(5)},${to.lat.toFixed(5)}?overview=false`;
+    const r = await fetch(url); if (!r.ok) throw 0; const j = await r.json(); if (j.code !== 'Ok' || !j.routes?.[0]) throw 0;
+    LIVE[to.id] = { p, to: { lat: to.lat, lng: to.lng }, prof, sec: Math.round(j.routes[0].duration), m: Math.round(j.routes[0].distance) };
+  } catch (e) { failed['live' + k] = Date.now(); }
+  liveBusy = null; if (U.tab === 'hoje' || U.sel) renderSheet();
+}
+// refaz o resto do dia a partir de agora: chegada no próximo ponto, horários seguintes e volta para a hospedagem
+function liveDay(dayId) {
+  const l = stopsOf(dayId), nx = l.find(s => !isDone(s.id)); if (!nx || !hasLL(nx) || !U.pos) return null;
+  const lg = liveLeg(nx, dayId); if (!lg || lg[1] > 150000) return null; // longe demais (ainda em casa, antes da viagem)
+  const sc = schedule(dayId), legs = legsOf(dayId), today = dayOf(dayId)?.date === TODAY, i0 = l.indexOf(nx);
+  const arr0 = nowMin() + Math.round(lg[0] / 60), by = {}; let t = null;
+  for (let j = i0; j < l.length; j++) {
+    const s = l[j]; if (j > i0 && isDone(s.id)) continue;
+    const fixed = toMin(s.time); let arr = t == null ? arr0 : t + (legs[s.id] ? Math.round(legs[s.id][0] / 60) : 0);
+    if (t != null && fixed != null && fixed > arr) arr = fixed;
+    const dur = durOf(s); by[s.id] = { arr, dep: arr + dur, hw: hoursWarn(hoursOf(s), arr, arr + dur) }; t = arr + dur;
+  }
+  const back = sc.back != null && sc.backLeg ? t + Math.round(sc.backLeg[0] / 60) : null;
+  const risk = today ? l.filter(s => by[s.id] && by[s.id].hw && by[s.id].hw.lvl === 'bad' && !(sc.by[s.id].hw && sc.by[s.id].hw.lvl === 'bad')) : [];
+  return { nx, lg, arr: arr0, diff: arr0 - sc.by[nx.id].arr, today, by, back, risk, fixed: toMin(nx.time) };
+}
+function liveBox(dayId) {
+  const L = liveDay(dayId);
+  if (!L) return !U.pos && navigator.geolocation ? `<button class="livebtn" data-act="live">${ico('locate', 'sm')}<span><b>Saber a que horas chego</b><small>Usa sua localização para calcular a chegada agora</small></span>${ico('chev', 'sm')}</button>` : '';
+  const st = !L.today ? '' : L.diff > 10 ? `<em class="bad">${fmtDur(L.diff)} atrasado</em>` : L.diff < -10 ? `<em class="ok">${fmtDur(-L.diff)} adiantado</em>` : `<em class="ok">no horário</em>`;
+  const early = L.fixed != null && L.arr < L.fixed - 10 ? `<span class="ls">Marcado ${hm(L.fixed)} · pode sair até <b>${hm(L.fixed - Math.round(L.lg[0] / 60))}</b></span>` : '';
+  return `<div class="live"><span class="lpulse"></span><div class="lt"><small>Se sair agora, chega às</small><div class="lrow"><b>${hm(L.arr)}</b>${st}</div><span class="ls">${legTxt(L.lg)}${L.lg[2] ? '' : ' · estimado'}</span>${early}${L.today && L.back != null ? `<span class="ls">${ico('home', 'sm')}Volta à hospedagem ≈ <b>${hm(L.back)}</b>${L.back >= 1440 ? ' (madrugada)' : ''}</span>` : ''}</div></div>
+    ${L.risk.length ? `<div style="margin-top:8px">${L.risk.slice(0, 2).map(s => `<div class="urg bad" style="margin-top:4px"><b>URGENTE</b> Com o horário de agora, ${esc(s.name)}: ${esc(L.by[s.id].hw.msg.charAt(0).toLowerCase() + L.by[s.id].hw.msg.slice(1))}</div>`).join('')}</div>` : ''}`;
+}
+
+/* ================= foto e resumo de cada lugar (Wikipédia em português) ================= */
+const WK = (() => { try { return JSON.parse(localStorage.getItem('rr-wiki') || '{}'); } catch (e) { return {}; } })();
+const saveWK = () => { try { const k = Object.keys(WK); if (k.length > 150) for (const x of k.slice(0, k.length - 150)) delete WK[x]; localStorage.setItem('rr-wiki', JSON.stringify(WK)); } catch (e) { } };
+const wkKey = s => norm(s.name).trim() + '@' + (hasLL(s) ? s.lat.toFixed(3) + ',' + s.lng.toFixed(3) : '');
+const wkSkip = s => !s || !s.name || s.name.trim().length < 3 || s.cat === 'hotel';
+const wkGet = s => { if (wkSkip(s)) return null; const c = WK[wkKey(s)]; return c && c.title && !c.hide ? c : null; };
+const wkKnown = s => { const c = WK[wkKey(s)]; return !!(c && (c.title || c.hide || Date.now() - c.at < 7 * 864e5)); };
+const wkLoading = s => !wkSkip(s) && !wkKnown(s) && navigator.onLine;
+const WKQ = []; let wkBusy = false;
+function queueWiki(list, first) { for (const s of list) if (!wkSkip(s) && !wkKnown(s) && !WKQ.includes(s.id)) first ? WKQ.unshift(s.id) : WKQ.push(s.id); runWiki(); }
+async function runWiki() {
+  if (wkBusy || !navigator.onLine) return; wkBusy = true;
+  while (WKQ.length) {
+    const s = D.stops.find(x => x.id === WKQ[0]); WKQ.shift(); if (wkSkip(s) || wkKnown(s)) continue;
+    try { WK[wkKey(s)] = await wikiFind(s); saveWK(); if (U.tab === 'hoje' || U.tab === 'roteiro' || U.sel) renderSheet(); } catch (e) { break; }
+  }
+  wkBusy = false;
+}
+const WK_STOP = new Set(['das', 'dos', 'rio', 'janeiro', 'the']);
+const wkTidy = t => { t = String(t || '').replace(/\s*\([^()]*\)/g, '').replace(/\s+([,.;])/g, '$1').replace(/\s{2,}/g, ' ').trim(); if (t.length <= 340) return t; const cut = t.slice(0, 340), p = cut.lastIndexOf('. '); return (p > 120 ? cut.slice(0, p + 1) : cut.replace(/\s+\S*$/, '') + '…'); };
+async function wikiFind(s) {
+  const base = 'https://pt.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*&redirects=1&prop=pageimages|extracts|coordinates|info&inprop=url&exintro=1&explaintext=1&exsentences=3&exlimit=max&piprop=thumbnail&pithumbsize=800&pilimit=max&colimit=max';
+  const name = s.name.replace(/\s*\(.*?\)\s*/g, ' ').trim(), toks = [...new Set(norm(name).split(/[^a-z0-9]+/).filter(t => t.length > 2 && !WK_STOP.has(t)))];
+  const tries = [base + '&generator=search&gsrlimit=8&gsrsearch=' + encodeURIComponent(name)];
+  if (hasLL(s)) tries.push(base + `&generator=geosearch&ggslimit=20&ggsradius=700&ggscoord=${s.lat}|${s.lng}`);
+  for (const url of tries) {
+    const r = await fetch(url); if (!r.ok) throw 0;
+    const pages = ((await r.json()).query || {}).pages || [];
+    const cand = pages.map(p => { const tn = norm(p.title), hit = toks.filter(t => tn.includes(t)).length, c = p.coordinates && p.coordinates[0], d = c && hasLL(s) ? hav({ lat: c.lat, lng: c.lon }, s) : null; return { p, d, sc: toks.length ? hit / toks.length : 0 }; })
+      .filter(x => x.p.extract && x.p.extract.length > 40 && !/^lista d/i.test(x.p.title) && !/pode referir-se|pode ser:|desambigua/i.test(x.p.extract)
+        && (x.d == null ? x.sc >= 0.6 : (x.d < 3 && x.sc >= 0.34) || (x.d < 0.35 && x.sc > 0)));
+    cand.sort((a, b) => (b.sc - a.sc) || ((a.d ?? 9) - (b.d ?? 9)) || ((a.p.index || 0) - (b.p.index || 0)));
+    const b = cand[0];
+    if (b) return { title: b.p.title, x: wkTidy(b.p.extract), img: b.p.thumbnail ? b.p.thumbnail.source : '', u: b.p.fullurl || 'https://pt.wikipedia.org/wiki/' + encodeURIComponent(b.p.title.replace(/ /g, '_')), at: Date.now() };
+  }
+  return { none: true, at: Date.now() };
+}
+const wkImg = (s, cls) => { const w = wkGet(s); return w && w.img ? `<img class="${cls}" src="${esc(w.img)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">` : ''; };
+function wikiBlock(s) {
+  const w = wkGet(s);
+  if (!w) return wkLoading(s) ? `<div class="wk sk"><div class="wkph"></div><i></i><i></i></div>` : '';
+  return `<figure class="wk">${w.img ? `<img class="wkhero" src="${esc(w.img)}" alt="Foto: ${esc(w.title)}" loading="lazy" decoding="async" onerror="this.remove()">` : ''}<figcaption><p>${esc(w.x)}</p><div class="wkf"><a href="${esc(safeUrl(w.u) || '#')}" target="_blank" rel="noopener">${ico('info', 'sm')}Wikipédia · ler mais</a><button data-act="wkhide" data-id="${esc(s.id)}">Não é este lugar? Ocultar</button></div></figcaption></figure>`;
+}
+
+/* ================= ícone do tipo de lugar nos pins ================= */
+const PIN_ICO = [[/aquario|aquarrio|oceanario/, 'fish'], [/museu|gabinete|biblioteca|centro cultural|galeria|ccbb|futuros|theatro|teatro|palacio|forte|casa de|instituto/, 'museum'],
+  [/igreja|catedral|mosteiro|convento|capela|santuario/, 'church'], [/escadaria|estatua|monumento|cristo/, 'star'], [/mirante|trilha|pedra|morro|bondinho|pao de acucar|corcovado|cristo|vista chinesa|arpoador|pico|serra|cachoeira/, 'eye'],
+  [/praia|prainha|ilha|lagoa|piscina natural|enseada/, 'wave'], [/jardim|parque|bosque|floresta|horto/, 'tree'], [/\bbar\b|boteco|botequim|samba|lapa|chopp|cervej|pub\b/, 'drink'],
+  [/restaurante|confeitaria|cafe|churrascaria|pizzaria|almoco|jantar|padaria|sorveteria|lanchonete/, 'food'], [/rodoviaria|aeroporto|estacao|terminal|barcas?\b|metro/, 'bus'], [/shopping|feira|mercado|loja|outlet/, 'bag']];
+const pinIcon = s => { const n = norm(s.name);
+  if (['hotel', 'transp', 'compras'].includes(s.cat)) return CATS[s.cat][1];
+  if (s.cat === 'comida') return /\bbar\b|boteco|botequim|samba|lapa|chopp|cervej|pub\b/.test(n) ? 'drink' : 'food';
+  const k = PIN_ICO.find(x => x[0].test(n)); return k ? k[1] : (CATS[s.cat]?.[1] || 'pin'); };
+
 /* ================= previsão do tempo (Open-Meteo, grátis e sem cadastro) ================= */
 const WX = (() => { try { return JSON.parse(localStorage.getItem('rr-wx') || '{}'); } catch (e) { return {}; } })();
 const wxPending = new Set();
@@ -405,7 +505,7 @@ function drawMarkers() {
     list.forEach((s, i) => {
       if (!hasLL(s)) return;
       const el = document.createElement('div'); el.className = 'mk';
-      el.innerHTML = `<button class="pin${isDone(s.id) ? ' done' : ''}${U.view !== 'all' && nx === s ? ' next' : ''}${U.sel === s.id ? ' sel' : ''}" style="--c:${c}" aria-label="${i + 1}. ${esc(s.name)}"><b>${isDone(s.id) ? '✓' : i + 1}</b>${!isDone(s.id) && scm.by[s.id].hw && scm.by[s.id].hw.lvl !== 'ok' ? `<i class="pal ${scm.by[s.id].hw.lvl}"></i>` : ''}</button>`;
+      el.innerHTML = `<button class="pin${isDone(s.id) ? ' done' : ''}${U.view !== 'all' && nx === s ? ' next' : ''}${U.sel === s.id ? ' sel' : ''}" style="--c:${c}" aria-label="${i + 1}. ${esc(s.name)}"><b>${isDone(s.id) ? '✓' : i + 1}</b>${isDone(s.id) ? '' : `<i class="pci">${ico(pinIcon(s))}</i>`}${!isDone(s.id) && scm.by[s.id].hw && scm.by[s.id].hw.lvl !== 'ok' ? `<i class="pal ${scm.by[s.id].hw.lvl}"></i>` : ''}</button>`;
       el.addEventListener('click', ev => { ev.stopPropagation(); openStop(s.id); });
       markers.push(new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -6] }).setLngLat([s.lng, s.lat]).addTo(map));
       el.removeAttribute('aria-label'); el.removeAttribute('role'); el.tabIndex = -1;
@@ -634,10 +734,11 @@ function renderHoje() {
   if (nx) {
     const n = list.indexOf(nx) + 1, lg = legs[nx.id], away = U.pos && hasLL(nx) ? hav(U.pos, nx) : null;
     const after = list[list.indexOf(nx) + 1];
-    h += `<div class="nextc" style="--c:${c}"><div class="row"><span class="badge">${n}</span><div style="flex:1"><div class="eyebrow">${done ? 'Próxima parada' : 'Primeira parada'}${nx.time ? ' · ' + esc(nx.time) : ''}</div><h3>${esc(nx.name)}</h3>
-      <div class="meta"><span>${ico(CATS[nx.cat]?.[1] || 'pin', 'sm')}${esc(CATS[nx.cat]?.[0] || '')}</span><span>${ico('clock', 'sm')}${sc.by[nx.id].auto ? '≈ ' : ''}${fmtDur(sc.by[nx.id].dur)} no local</span>${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : (lg && done ? `<span>${legTxt(lg, id)}</span>` : '')}${tkBadge(nx)}</div>
+    h += `<div class="nextc" style="--c:${c}">${wkImg(nx, 'nxph')}<div class="row"><span class="badge">${n}</span><div style="flex:1"><div class="eyebrow">${done ? 'Próxima parada' : 'Primeira parada'}${nx.time ? ' · ' + esc(nx.time) : ''}</div><h3>${esc(nx.name)}</h3>
+      <div class="meta"><span>${ico(pinIcon(nx), 'sm')}${esc(CATS[nx.cat]?.[0] || '')}</span><span>${ico('clock', 'sm')}${sc.by[nx.id].auto ? '≈ ' : ''}${fmtDur(sc.by[nx.id].dur)} no local</span>${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : (lg && done ? `<span>${legTxt(lg, id)}</span>` : '')}${tkBadge(nx)}</div>
       <p class="tiny" style="margin:6px 0 0;color:var(--ink-2)">Chegada prevista <b>${hm(sc.by[nx.id].arr)}</b> · saída <b>${hm(sc.by[nx.id].dep)}</b>${sc.by[nx.id].late ? ` <span style="color:var(--acc)">· ${fmtDur(sc.by[nx.id].late)} depois do horário marcado</span>` : ''}${sc.by[nx.id].hrs && sc.by[nx.id].hrs.last ? ` · última entrada <b>${esc(sc.by[nx.id].hrs.last)}</b>` : ''}</p>${sc.by[nx.id].hw ? `<div style="margin-top:8px">${urgPill(sc.by[nx.id].hw)}</div>` : ''}
       ${nx.note ? `<p class="tiny" style="margin:8px 0 0;color:var(--ink-2)">${esc(nx.note)}</p>` : ''}</div></div>
+      ${hasLL(nx) ? liveBox(id) : ''}
       ${hasLL(nx) ? routeButtons(nx, n, c) + `<div class="btns fill"><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei no ${n}</button></div>` : `<div class="btns fill"><button class="btn pri" data-act="edit" data-id="${esc(nx.id)}">${ico('pin')}Definir local</button><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei</button></div>`}
       ${after ? `<p class="tiny mut" style="margin:12px 0 0">Depois: <b style="color:var(--ink)">${esc(after.name)}</b>${after.time ? ' às ' + esc(after.time) : ''}${legs[after.id] ? ' · ' + fmtMin(legs[after.id][0]) : ''}</p>` : '<p class="tiny mut" style="margin:12px 0 0">Última parada do dia</p>'}</div>`;
   } else {
@@ -669,7 +770,7 @@ function renderRoteiro() {
     const i = dayIdx(d.id), c = dcol(d.id), list = stopsOf(d.id), legs = legsOf(d.id), m = modeOf(d.id), url = gmDay(list);
     const sc = schedule(d.id), wxc = wxChip(d.id, false);
     return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}</small>${list.length ? `<small class="dsum">${sc.leave != null ? 'Sai ' + hm(sc.leave) + ' da hospedagem' : hm(sc.start)} → ${sc.back != null ? 'volta ' + hm(sc.back) : hm(sc.end) + (stayFor(d.id) && !returnsHome(d.id) ? ' (sem volta)' : '')} · ${fmtDur(sc.visit)} nos lugares${sc.travel ? ' · ' + fmtDur(sc.travel) + ' de deslocamento' + (modeOf(d.id) === 'car' ? ' (com espera)' : '') : ''}</small>` : ''}${wxc ? `<div class="dayline" style="margin:6px 0 0">${wxc}</div>` : (wxChip(d.id, true) ? `<div class="dayline" style="margin:6px 0 0">${wxChip(d.id, true)}</div>` : '')}</div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
-    <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${s.time ? esc(s.time) : '≈ ' + hm(sc.by[s.id].arr)} · ${sc.by[s.id].auto ? '≈ ' : ''}${fmtDur(sc.by[s.id].dur)} no local${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small>${sc.by[s.id].hw && sc.by[s.id].hw.lvl !== 'ok' ? urgPill(sc.by[s.id].hw) : sc.by[s.id].hw ? `<small class="hrs">${esc(sc.by[s.id].hw.msg)}</small>` : ''}${sc.by[s.id].late ? `<small class="late">Chega ${fmtDur(sc.by[s.id].late)} depois do horário marcado</small>` : ''}${tkBadge(s)}</button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
+    <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${s.time ? esc(s.time) : '≈ ' + hm(sc.by[s.id].arr)} · ${sc.by[s.id].auto ? '≈ ' : ''}${fmtDur(sc.by[s.id].dur)} no local${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small>${sc.by[s.id].hw && sc.by[s.id].hw.lvl !== 'ok' ? urgPill(sc.by[s.id].hw) : sc.by[s.id].hw ? `<small class="hrs">${esc(sc.by[s.id].hw.msg)}</small>` : ''}${sc.by[s.id].late ? `<small class="late">Chega ${fmtDur(sc.by[s.id].late)} depois do horário marcado</small>` : ''}${tkBadge(s)}</button>${wkImg(s, 'sth')}<span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
     ${dayAlerts(d.id) ? `<div style="padding:4px 14px 0">${dayAlerts(d.id)}</div>` : ''}${rainAlert(d.id) ? `<div style="padding:0 14px">${rainAlert(d.id)}</div>` : ''}<div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
   }).join('');
   h += `<div class="btns fill">${one ? `<button class="btn line" data-act="view" data-id="all">Ver todos os dias</button>` : ''}<button class="btn line" data-act="addday">${ico('plus')}Adicionar dia</button></div>
@@ -712,7 +813,7 @@ function renderMais() {
   h += `<div class="sec"><h3>Dados</h3></div><div class="list">${D.created ? `<button class="li" data-act="export"><span class="lic">${ico('download')}</span><span><b>Baixar cópia de segurança</b><small>Arquivo com todo o roteiro e gastos</small></span>${ico('chev', 'chev')}</button>` : ''}
     <label class="li" style="cursor:pointer"><span class="lic">${ico('upload')}</span><span><b>Restaurar de um arquivo</b><small>Abre uma cópia de segurança</small></span><input type="file" id="importFile" accept="application/json,.json" hidden></label>
     ${D.created ? `<button class="li" data-act="wipe"><span class="lic" style="background:#fff1ef;color:var(--acc)">${ico('trash')}</span><span><b>Apagar viagem deste aparelho</b><small>Não afeta o celular da outra pessoa</small></span></button>` : ''}</div>
-    <p class="tiny mut" style="margin:16px 2px 0">Mapa © OpenStreetMap, OpenMapTiles, OpenFreeMap. Rotas: OSRM / FOSSGIS. Busca: Photon (Komoot) e Nominatim. Os dados ficam salvos só neste aparelho.</p>`;
+    <p class="tiny mut" style="margin:16px 2px 0">Mapa © OpenStreetMap, OpenMapTiles, OpenFreeMap. Rotas: OSRM / FOSSGIS. Busca: Photon (Komoot) e Nominatim. Fotos e resumos: Wikipédia (CC BY-SA). Os dados ficam salvos só neste aparelho.</p>`;
   return h;
 }
 function hoursBlock(s, P) {
@@ -731,7 +832,9 @@ function renderStopCard(id) {
   const s = D.stops.find(x => x.id === id); if (!s) { U.sel = null; return renderTab(); }
   const list = stopsOf(s.day), n = list.indexOf(s) + 1, di = dayIdx(s.day), c = dcol(s.day), lg = legsOf(s.day)[s.id], away = U.pos && hasLL(s) ? hav(U.pos, s) : null, P = schedule(s.day).by[s.id];
   return `<div class="shead"><button class="btn line ic sm" data-act="back" aria-label="Voltar">${ico('back', 'sm')}</button><div style="flex:1"><div class="eyebrow" style="color:${c}">Dia ${di + 1} · Parada ${n}${s.time ? ' · ' + esc(s.time) : ''}</div><h2>${esc(s.name)}</h2></div></div>
-  <div class="meta" style="margin:-6px 0 12px"><span>${ico(CATS[s.cat]?.[1] || 'pin', 'sm')}${esc(CATS[s.cat]?.[0] || '')}</span>${lg ? `<span>${legTxt(lg, s.day)} da parada anterior</span>` : ''}${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : ''}${isDone(s.id) ? `<span style="color:var(--ok)">${ico('check', 'sm')}Visitado</span>` : ''}</div>
+  ${wikiBlock(s)}
+  <div class="meta" style="margin:-6px 0 12px"><span>${ico(pinIcon(s), 'sm')}${esc(CATS[s.cat]?.[0] || '')}</span>${lg ? `<span>${legTxt(lg, s.day)} da parada anterior</span>` : ''}${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : ''}${isDone(s.id) ? `<span style="color:var(--ok)">${ico('check', 'sm')}Visitado</span>` : ''}</div>
+  ${(() => { if (isDone(s.id) || !U.pos || !hasLL(s)) return ''; const L = liveLeg(s, s.day); if (!L || L[1] > 150000) return ''; return `<div class="live sm"><span class="lpulse"></span><div class="lt"><small>Saindo agora de onde você está</small><div class="lrow"><b>${hm(nowMin() + Math.round(L[0] / 60))}</b><em class="ok">chegada</em></div><span class="ls">${legTxt(L)}${L[2] ? '' : ' · estimado'}</span></div></div>`; })()}
   <div class="plan"><div><small>Chegada prevista</small><b>${hm(P.arr)}</b></div><div><small>Tempo no local</small><b>${P.auto ? '≈ ' : ''}${fmtDur(P.dur)}</b></div><div><small>Saída</small><b>${hm(P.dep)}</b></div></div>
   ${hoursBlock(s, P)}
   ${P.late ? `<p class="tiny" style="margin:-4px 0 10px;color:var(--acc)">Pelo plano, você chega ${fmtDur(P.late)} depois do horário marcado (${esc(s.time)}).</p>` : ''}${P.auto ? `<p class="tiny mut" style="margin:-4px 0 10px">Tempo estimado pelo tipo de lugar. Ajuste em Editar se quiser.</p>` : ''}
@@ -772,7 +875,7 @@ function renderSheet() {
 }
 function render() {
   header(); chips(); modeSwitch(); renderSheet(); setTimeout(ensureWx, 50);
-  if (D.created && (U.tab === 'hoje' || U.tab === 'roteiro')) setTimeout(() => queueOH(visibleDays().flatMap(id => stopsOf(id))), 300); drawMarkers(); drawStays(); drawRoutes();
+  if (D.created && (U.tab === 'hoje' || U.tab === 'roteiro')) setTimeout(() => { const l = visibleDays().flatMap(id => stopsOf(id)); queueOH(l); queueWiki(l); }, 300); drawMarkers(); drawStays(); drawRoutes();
   document.querySelectorAll('.nav button').forEach(x => x.classList.toggle('on', x.dataset.tab === U.tab));
   const key = U.view + '|' + visibleDays().map(id => stopsOf(id).filter(hasLL).map(s => s.id + s.lat + s.lng).join()).join('/');
   if (map && key !== U.fitted && !U.place && !U.pick) { U.fitted = key; fitView(); }
@@ -998,15 +1101,16 @@ async function saveOffline() {
 }
 
 /* ================= localização ================= */
-function locate() {
+function locate(silent) {
   if (!navigator.geolocation) { toast('Localização indisponível neste aparelho'); return; }
-  if (U.pos) { flyTo(U.pos.lng, U.pos.lat, 15); }
+  if (U.pos && !silent) { flyTo(U.pos.lng, U.pos.lat, 15); }
   if (U.watch != null) return;
   $('#bLocate').classList.add('on');
   U.watch = navigator.geolocation.watchPosition(p => {
     const first = !U.pos; U.pos = { lat: p.coords.latitude, lng: p.coords.longitude };
     if (!meMarker) { const el = document.createElement('div'); el.className = 'me'; meMarker = new maplibregl.Marker({ element: el }).setLngLat([U.pos.lng, U.pos.lat]).addTo(map); } else meMarker.setLngLat([U.pos.lng, U.pos.lat]);
-    if (first) { flyTo(U.pos.lng, U.pos.lat, 15); renderSheet(); }
+    if (first) { if (!silent) flyTo(U.pos.lng, U.pos.lat, 15); U.rpos = U.pos; renderSheet(); }
+    else if (hav(U.rpos || U.pos, U.pos) > 0.1 && (U.tab === 'hoje' || U.sel) && !U.place) { U.rpos = U.pos; renderSheet(); }
   }, err => { $('#bLocate').classList.remove('on'); U.watch = null; toast(err.code === 1 ? 'Permita o acesso à localização nas configurações' : 'Não consegui achar sua localização'); }, { enableHighAccuracy: true, maximumAge: 15000 });
 }
 
@@ -1073,6 +1177,8 @@ document.addEventListener('click', async e => {
     case 'share': share(); break;
     case 'tickets': ticketsModal(); break;
     case 'ohuse': { readStopKeep(); const c = OH[ohKey(draft)], r = c && parseOH(c.oh, weekdayOf(draft.day)); if (r && !r.closed) { draft.open = r.open; draft.close = r.close; } editStop(draft); break; }
+    case 'live': locate(true); toast('Procurando sua localização…'); break;
+    case 'wkhide': { const s = D.stops.find(x => x.id === id); if (s) { WK[wkKey(s)] = { hide: true, at: Date.now() }; saveWK(); renderSheet(); toast('Foto e resumo ocultados'); } break; }
     case 'tkok': case 'tkbuy': case 'tkno': { const s = D.stops.find(x => x.id === id); if (s) { s.tk = a === 'tkok' ? 'ok' : a === 'tkbuy' ? 'buy' : 'no'; touch(s); commit(); if (!$('#modal').hidden && a === 'tkok') ticketsModal(); toast(a === 'tkok' ? 'Ingresso marcado como comprado' : a === 'tkbuy' ? 'Adicionado aos ingressos para comprar' : 'Ok, sem ingresso'); } break; }
     case 'txtai': shareAI(); break;
     case 'txtcopy': { const t = tripText(TXT_OPTS); try { await navigator.clipboard.writeText(t); toast('Roteiro copiado! Cole na conversa com a IA.'); } catch (err) { const ta = $('#txtPrev'); if (ta) { ta.removeAttribute('readonly'); ta.focus(); ta.select(); } toast('Selecione o texto e copie'); } break; }
@@ -1103,7 +1209,7 @@ document.addEventListener('click', async e => {
   }
 });
 function readStopKeep() { const f = $('#fStop'); if (!f) return; readExtra(f); const nm = f.sname.value.trim(); if (nm) draft.name = nm; draft._pos = +f.pos.value || 0; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
-function openStop(id) { const s = D.stops.find(x => x.id === id); if (!s) return; queueOH([s], true); closePlaceSilent(); U.stay = null; U.sel = id; if (U.view !== 'all' && s.day !== curDay()) U.view = s.day; render(); if (U.snap === 'full') setSnap('half'); else if (U.snap === 'peek') setSnap('half'); if (hasLL(s)) flyTo(s.lng, s.lat, 14); }
+function openStop(id) { const s = D.stops.find(x => x.id === id); if (!s) return; queueOH([s], true); queueWiki([s], true); closePlaceSilent(); U.stay = null; U.sel = id; if (U.view !== 'all' && s.day !== curDay()) U.view = s.day; render(); if (U.snap === 'full') setSnap('half'); else if (U.snap === 'peek') setSnap('half'); if (hasLL(s)) flyTo(s.lng, s.lat, 14); }
 document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target, fid = f.getAttribute('id');
   if (fid === 'fNew') { const n = Math.max(1, Math.min(30, +f.n.value || 1)), s0 = pdate(f.start.value) || new Date(); const st = D.style; D = blank(); D.style = st; D.created = true;
@@ -1138,7 +1244,7 @@ document.addEventListener('change', async e => {
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('#modal').hidden) mclose(); else if (!$('#results').hidden) showResults(null); else if (!$('#layers').hidden) $('#layers').hidden = true; } });
 $('#bLayers').addEventListener('click', () => { const L = $('#layers'); L.hidden = !L.hidden; renderLayers(); });
 $('#bFit').addEventListener('click', () => { closePlaceSilent(); fitView(); });
-$('#bLocate').addEventListener('click', locate);
+$('#bLocate').addEventListener('click', () => locate());
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); U.deferred = e; });
 addEventListener('online', () => { drawRoutes(); ensureWx(); });
 
@@ -1148,6 +1254,11 @@ try { ['rr-gemini-key', 'rr-gemini-model', 'rr-gemini-lite', 'rr-gemini-ok', 'rr
 /* ================= início ================= */
 initMap();
 requestAnimationFrame(() => { setSnap(D.created ? 'half' : 'full'); render(); checkIncoming(); });
+// localização já permitida antes: liga sozinha (sem mexer no mapa) para calcular a chegada ao vivo
+try { if (navigator.permissions && navigator.geolocation) navigator.permissions.query({ name: 'geolocation' }).then(p => { if (p.state === 'granted' && D.created) locate(true); }).catch(() => { }); } catch (e) { }
+// a cada minuto, atualiza a tela Hoje (horário de chegada muda com o relógio)
+setInterval(() => { if (!document.hidden && D.created && (U.tab === 'hoje' || U.sel) && !U.place && $('#modal').hidden) renderSheet(); }, 60000);
+addEventListener('online', () => { if (D.created) queueWiki(visibleDays().flatMap(id => stopsOf(id))); });
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   const hadSW = !!navigator.serviceWorker.controller; let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded && $('#modal').hidden) { reloaded = true; location.reload(); } });

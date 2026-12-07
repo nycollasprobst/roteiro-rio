@@ -317,3 +317,40 @@ h1,h2,h3,.num{font-family:var(--head);margin:0;letter-spacing:-.01em;line-height
 .legl span{display:block;white-space:normal;overflow:visible;line-height:1.35}
 .legl span .i{display:inline-block;vertical-align:-3px;margin-right:4px}
 .legl{padding-top:7px;padding-bottom:7px}
+
+/* ícone do tipo de lugar no pin */
+.pin .pci{position:absolute;right:-7px;bottom:-7px;width:19px;height:19px;border-radius:50%;background:#fff;color:var(--c);display:grid;place-items:center;transform:rotate(45deg);box-shadow:0 1px 3px rgba(0,0,0,.28)}
+.pin .pci .i{width:12px;height:12px;stroke-width:2.4}
+.pin.next .pci{width:21px;height:21px;right:-6px;bottom:-6px}.pin.next .pci .i{width:13px;height:13px}
+
+/* chegada ao vivo */
+.live{display:flex;gap:12px;align-items:flex-start;margin:0 0 12px;padding:11px 13px;border-radius:16px;background:#fff;border:1px solid color-mix(in srgb,var(--pri) 22%,var(--line));box-shadow:0 1px 0 rgba(16,24,40,.03)}
+.live .lpulse{flex:none;width:12px;height:12px;margin-top:5px;border-radius:50%;background:var(--pri);box-shadow:0 0 0 0 color-mix(in srgb,var(--pri) 45%,transparent);animation:lp 1.8s ease-out infinite}
+@keyframes lp{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--pri) 45%,transparent)}100%{box-shadow:0 0 0 12px transparent}}
+@media(prefers-reduced-motion:reduce){.live .lpulse{animation:none}}
+.live .lt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.live small{font-size:12px;color:var(--mut);font-weight:600}
+.live .lrow{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.live .lrow b{font:800 24px/1.1 var(--head);letter-spacing:-.02em;color:var(--ink)}
+.live em{font-style:normal;font-size:12.5px;font-weight:700;padding:2px 8px;border-radius:99px}
+.live em.ok{background:#e8f7ee;color:#067647}.live em.bad{background:#fdecea;color:#b42318}
+.live .ls{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:13px;color:var(--ink-2)}
+.live .ls .i{width:15px;height:15px}
+.live.sm .lrow b{font-size:20px}
+.livebtn{display:flex;align-items:center;gap:10px;width:100%;text-align:left;margin:0 0 12px;padding:10px 12px;border-radius:14px;background:#fff;border:1px dashed color-mix(in srgb,var(--pri) 45%,var(--line));color:var(--pri)}
+.livebtn span{flex:1;display:flex;flex-direction:column}.livebtn b{font-weight:700;font-size:14px}.livebtn small{color:var(--mut);font-size:12.5px}
+
+/* foto e resumo (Wikipédia) */
+.nxph{display:block;width:calc(100% + 32px);height:138px;object-fit:cover;margin:-16px -16px 14px;border-radius:21px 21px 0 0;background:var(--surface)}
+.wk{margin:-4px 0 14px;border-radius:18px;overflow:hidden;background:var(--surface)}
+.wkhero{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:#e9edf2}
+.wk figcaption{padding:11px 13px 10px}
+.wk p{margin:0;font-size:14px;line-height:1.5;color:var(--ink-2)}
+.wkf{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+.wkf a{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:600;color:var(--pri);text-decoration:none}
+.wkf a .i{width:15px;height:15px}
+.wkf button{font-size:12px;color:var(--mut);padding:4px 0}
+.wk.sk{padding:0 0 12px}.wk.sk .wkph{aspect-ratio:16/9;background:linear-gradient(90deg,#eceff3 25%,#f6f7f9 50%,#eceff3 75%);background-size:200% 100%;animation:sh 1.2s linear infinite}
+.wk.sk i{display:block;height:10px;margin:12px 13px 0;border-radius:6px;background:#e6e9ee}.wk.sk i+i{width:60%}
+@keyframes sh{to{background-position:-200% 0}}
+.stop .sth{width:44px;height:44px;flex:none;border-radius:12px;object-fit:cover;background:var(--surface)}
