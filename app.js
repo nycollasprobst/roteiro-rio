@@ -87,16 +87,107 @@ function legsOf(id) {
   for (let i = 1; i < p.length; i++) {
     if (r && r.legs[i - 1]) out[p[i].id] = [r.legs[i - 1][0], r.legs[i - 1][1], true];
     else { const km = hav(p[i - 1], p[i]) * 1.3; out[p[i].id] = [km / (modeOf(id) === 'foot' ? 4.5 : modeOf(id) === 'transit' ? 18 : 30) * 3600, km * 1000, false]; }
+    // trechos longos (outra cidade): ninguém vai a pé — estima de carro/ônibus
+    const l = out[p[i].id]; if (modeOf(id) === 'foot' && l[1] > 8000) { const km = l[1] / 1000; out[p[i].id] = [km / (km > 40 ? 65 : 25) * 3600, l[1], false, 'car']; }
   }
   return out;
 }
 const MODE_ICO = { car: 'car', foot: 'walk', transit: 'bus' }, MODE_GM = { car: 'driving', foot: 'walking', transit: 'transit' };
-const legTxt = (l, id) => !l ? '' : modeOf(id) === 'transit' ? `${ico('bus', 'sm')}≈ ${fmtKm(l[1] / 1000)}` : `${ico(MODE_ICO[modeOf(id)] || 'car', 'sm')}${l[2] ? '' : '≈ '}${fmtMin(l[0])} · ${fmtKm(l[1] / 1000)}`;
+const legTxt = (l, id) => !l ? '' : l[3] === 'car' ? `${ico('car', 'sm')}≈ ${fmtMin(l[0])} de carro/ônibus · ${fmtKm(l[1] / 1000)}` : `${ico(MODE_ICO[modeOf(id)] || 'car', 'sm')}${l[2] ? '' : '≈ '}${fmtMin(l[0])} · ${fmtKm(l[1] / 1000)}`;
+
+/* ================= agenda automática: tempo em cada lugar + deslocamento ================= */
+const norm = t => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+// tempo médio que os visitantes costumam ficar (min) e se costuma exigir ingresso
+const KNOWN = [
+  [/cristo redentor|corcovado/, 150, 1], [/pao de acucar|bondinho|morro da urca/, 150, 1], [/aquario|aquarrio/, 120, 1],
+  [/museu do amanha/, 120, 1], [/jardim botanico/, 120, 1], [/parque lage/, 75, 0], [/escadaria selaron/, 40, 0],
+  [/real gabinete/, 40, 0], [/confeitaria colombo/, 60, 0], [/maracana/, 90, 1], [/museu de arte do rio/, 90, 1],
+  [/theatro municipal|teatro municipal/, 60, 1], [/ilha fiscal/, 120, 1], [/museu imperial/, 90, 1], [/museu nacional/, 90, 1],
+  [/forte de copacabana/, 75, 1], [/ccbb|centro cultural banco do brasil/, 90, 0], [/futuros|oi futuro/, 75, 0],
+  [/arcos da lapa|escadaria da lapa/, 40, 0], [/arpoador/, 60, 0], [/dona marta/, 45, 0], [/pedra bonita/, 150, 0],
+  [/pedra da gavea/, 360, 0], [/dois irmaos/, 180, 0], [/vista chinesa|mesa do imperador/, 30, 0], [/mureta da urca/, 60, 0],
+  [/boulevard olimpico|praca maua/, 60, 0], [/passeio de barco|escuna|lancha|barco/, 300, 1], [/rodoviaria|aeroporto|estacao|terminal/, 30, 0],
+  [/mosteiro|igreja|convento|catedral/, 40, 0], [/museu|centro cultural|galeria/, 90, 0], [/trilha/, 180, 0], [/mirante/, 40, 0],
+  [/praia|prainha/, 180, 0], [/parque|jardim/, 90, 0], [/shopping/, 90, 0], [/feira|mercado/, 60, 0],
+  [/restaurante|churrascaria|pizzaria|almoco|jantar/, 75, 0], [/\bbar\b|boteco|botequim|samba/, 90, 0], [/cafe|cafeteria|padaria|confeitaria|sorveteria/, 45, 0]];
+const CAT_DUR = { turismo: 75, praia: 150, mirante: 45, comida: 75, hotel: 0, transp: 20, compras: 60, outro: 45 };
+const known = s => { const n = norm(s.name); return KNOWN.find(k => k[0].test(n)); };
+const estDur = s => { const k = known(s); return k ? k[1] : (CAT_DUR[s.cat] ?? 45); };
+const durOf = s => s.dur > 0 ? s.dur : estDur(s);
+const paidHint = s => { const k = known(s); return !!(k && k[2]); };
+const toMin = t => { const m = /^(\d\d):(\d\d)$/.exec(t || ''); return m ? +m[1] * 60 + +m[2] : null; };
+const hm = m => { m = ((Math.round(m) % 1440) + 1440) % 1440; return pad(Math.floor(m / 60)) + ':' + pad(m % 60); };
+const fmtDur = m => { m = Math.round(m); if (m < 60) return m + ' min'; const h = Math.floor(m / 60), r = m % 60; return h + 'h' + (r ? pad(r) : ''); };
+// horário previsto de chegada e saída de cada ponto (respeita horários que você marcou)
+function schedule(dayId) {
+  const l = stopsOf(dayId), legs = legsOf(dayId), out = {}; let t = null, travel = 0, visit = 0;
+  l.forEach((s, j) => {
+    const fixed = toMin(s.time), mv = j && legs[s.id] ? Math.round(legs[s.id][0] / 60) : 0;
+    let arr = t == null ? (fixed ?? 540) : t + mv, wait = 0, late = 0;
+    if (fixed != null && t != null) { if (fixed > arr) { wait = fixed - arr; arr = fixed; } else if (arr - fixed >= 10) late = arr - fixed; }
+    const dur = durOf(s); out[s.id] = { arr, dep: arr + dur, dur, wait, late, auto: !(s.dur > 0), mv };
+    t = arr + dur; travel += mv; visit += dur;
+  });
+  const first = l[0] && out[l[0].id], last = l.length && out[l[l.length - 1].id];
+  return { by: out, start: first ? first.arr : null, end: last ? last.dep : null, travel, visit };
+}
+const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+
+/* ================= previsão do tempo (Open-Meteo, grátis e sem cadastro) ================= */
+const WX = (() => { try { return JSON.parse(localStorage.getItem('rr-wx') || '{}'); } catch (e) { return {}; } })();
+const wxPending = new Set();
+const dayPoint = id => stopsOf(id).find(hasLL) || stayFor(id) || null;
+const wxKey = p => p.lat.toFixed(1) + ',' + p.lng.toFixed(1);
+const daysUntil = s => { const d = pdate(s); return d ? Math.round((d - pdate(TODAY)) / 864e5) : null; };
+async function ensureWx() {
+  if (!navigator.onLine) return;
+  const keys = {};
+  for (const d of days()) { const n = daysUntil(d.date); if (n == null || n < 0 || n > 15) continue; const p = dayPoint(d.id); if (p) keys[wxKey(p)] = p; }
+  let changed = false;
+  for (const [k, p] of Object.entries(keys)) {
+    if ((WX[k] && Date.now() - WX[k].t < 3 * 3600e3) || wxPending.has(k)) continue;
+    wxPending.add(k);
+    try {
+      const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${p.lat.toFixed(3)}&longitude=${p.lng.toFixed(3)}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=America%2FSao_Paulo&forecast_days=16`);
+      const j = await r.json(); const dd = j.daily, m = {};
+      dd.time.forEach((t, i) => m[t] = { c: dd.weather_code[i], max: Math.round(dd.temperature_2m_max[i]), min: Math.round(dd.temperature_2m_min[i]), p: dd.precipitation_probability_max[i] ?? null });
+      WX[k] = { t: Date.now(), d: m }; changed = true;
+    } catch (e) { } finally { wxPending.delete(k); }
+  }
+  if (changed) { try { localStorage.setItem('rr-wx', JSON.stringify(WX)); } catch (e) { } renderSheet(); chips(); }
+}
+const wxOf = id => { const d = dayOf(id), p = dayPoint(id); if (!d || !d.date || !p) return null; const w = WX[wxKey(p)]; return w && w.d[d.date] || null; };
+const wxInfo = c => c === 0 ? ['wsun', 'Céu limpo'] : c <= 2 ? ['wpart', 'Sol entre nuvens'] : c === 3 ? ['wcloud', 'Nublado'] : c <= 48 ? ['wcloud', 'Neblina'] : c <= 57 ? ['wrain', 'Garoa'] : c <= 67 ? ['wrain', 'Chuva'] : c <= 77 ? ['wcloud', 'Frio'] : c <= 82 ? ['wrain', 'Pancadas de chuva'] : ['wstorm', 'Tempestade'];
+const rainy = w => w && ((w.p ?? 0) >= 60 || w.c >= 61);
+function wxChip(id, long) {
+  const w = wxOf(id);
+  if (w) { const [ic, tx] = wxInfo(w.c); return `<span class="wx${rainy(w) ? ' rain' : ''}">${ico(ic, 'sm')}${long ? esc(tx) + ' · ' : ''}${w.max}°/${w.min}°${w.p != null ? ` · ${w.p}% chuva` : ''}</span>`; }
+  const d = dayOf(id), n = d && daysUntil(d.date);
+  if (long && n != null && n > 15) { const from = new Date(pdate(d.date)); from.setDate(from.getDate() - 15); return `<span class="wx off">${ico('wpart', 'sm')}Previsão a partir de ${from.toLocaleDateString('pt-BR', { day: 'numeric', month: 'short' }).replace('.', '')}</span>`; }
+  return '';
+}
+function rainAlert(id) {
+  const w = wxOf(id); if (!rainy(w)) return '';
+  const out = stopsOf(id).filter(s => s.cat === 'praia' || s.cat === 'mirante');
+  if (!out.length) return '';
+  return `<div class="banner warnb">${ico('wrain', 'sm')}<span><b>Previsão de chuva (${w.p ?? '?'}%).</b> Este dia tem ${out.length === 1 ? esc(out[0].name) : out.length + ' praias/mirantes'}. Vale trocar com um dia de sol ou ter um plano B coberto.</span></div>`;
+}
+
+/* ================= ingressos ================= */
+const TK = { no: 'Não precisa', buy: 'Falta comprar', ok: 'Comprado' };
+const tkBadge = s => s.tk === 'buy' ? `<span class="tkb">${ico('ticket', 'sm')}comprar ingresso</span>` : s.tk === 'ok' ? `<span class="tkb ok">${ico('ticket', 'sm')}ingresso ok</span>` : '';
+const pendingTk = () => D.stops.filter(s => s.tk === 'buy').sort((x, y) => dayIdx(x.day) - dayIdx(y.day) || x.order - y.order);
+const safeUrl = u => /^https:\/\/[^\s<>"']+$/i.test(u || '') ? u : '';
+function ticketsModal() {
+  const l = pendingTk();
+  modal(`<h2>Ingressos para comprar</h2>${l.length ? `<div class="list">${l.map(s => `<div class="li" style="flex-wrap:wrap"><span class="lic" style="background:#fff4f2;color:var(--acc)">${ico('ticket')}</span><span style="flex:1;min-width:0"><b>${esc(s.name)}</b><small>Dia ${dayIdx(s.day) + 1}${s.time ? ' · ' + esc(s.time) : ''}</small></span><span class="btns" style="flex-basis:100%;padding-left:52px">${safeUrl(s.tkurl) ? `<a class="btn pri sm" href="${esc(safeUrl(s.tkurl))}" target="_blank" rel="noopener">Comprar</a>` : `<a class="btn line sm" href="https://www.google.com/search?q=${encodeURIComponent('ingresso ' + s.name + ' site oficial')}" target="_blank" rel="noopener">Procurar onde comprar</a>`}<button class="btn tonal sm" data-act="tkok" data-id="${esc(s.id)}">${ico('check', 'sm')}Já comprei</button></span></div>`).join('')}</div>` : '<p class="mut">Nenhum ingresso pendente.</p>'}
+  <p class="tiny mut" style="margin:12px 0 0">Para marcar um ponto como "precisa de ingresso", abra o ponto e toque em Editar.</p>`);
+}
 
 /* ================= links de navegação ================= */
 const ll = s => s.lat + ',' + s.lng;
 const gmTo = (s, day = s.day) => `https://www.google.com/maps/dir/?api=1&destination=${ll(s)}&travelmode=${MODE_GM[modeOf(day)] || 'driving'}`;
-const gmLeg = (a, b, day = b.day || a.day) => `https://www.google.com/maps/dir/?api=1&origin=${ll(a)}&destination=${ll(b)}&travelmode=${MODE_GM[modeOf(day)] || 'driving'}`;
+const gmLeg = (a, b, day = b.day || a.day) => `https://www.google.com/maps/dir/?api=1&origin=${ll(a)}&destination=${ll(b)}&travelmode=${modeOf(day) === 'foot' && hav(a, b) > 6 ? 'driving' : MODE_GM[modeOf(day)] || 'driving'}`;
 // parada anterior do mesmo dia (com local) — origem do trecho
 const prevOf = s => { const l = stopsOf(s.day), i = l.indexOf(s); for (let k = i - 1; k >= 0; k--) if (hasLL(l[k])) return [l[k], k + 1]; return null; };
 const nextOf = s => { const l = stopsOf(s.day), i = l.indexOf(s); for (let k = i + 1; k < l.length; k++) if (hasLL(l[k])) return [l[k], k + 1]; return null; };
@@ -376,7 +467,7 @@ function chips() {
   if (!D.created || !days().length) { C.innerHTML = ''; return; }
   const cd = curDay();
   C.innerHTML = `<button class="chip${U.view === 'all' ? ' on' : ''}" data-act="view" data-id="all">Todos os dias</button>` +
-    days().map((d, i) => `<button class="chip${U.view !== 'all' && cd === d.id ? ' on' : ''}" style="--c:${dcol(d.id)}" data-act="view" data-id="${esc(d.id)}"><i></i>Dia ${i + 1}<span style="opacity:.75;font-weight:500">· ${esc(fmtDay(d.date, { day: 'numeric', month: 'short' }))}</span></button>`).join('');
+    days().map((d, i) => `<button class="chip${U.view !== 'all' && cd === d.id ? ' on' : ''}" style="--c:${dcol(d.id)}" data-act="view" data-id="${esc(d.id)}"><i></i>Dia ${i + 1}<span style="opacity:.75;font-weight:500">· ${esc(fmtDay(d.date, { day: 'numeric', month: 'short' }))}</span>${(() => { const w = wxOf(d.id); return w ? `<span class="chipwx">${ico(wxInfo(w.c)[0], 'sm')}${w.max}°</span>` : ''; })()}</button>`).join('');
   const on = C.querySelector('.chip.on'); if (on && C._on !== (U.view === 'all' ? 'all' : cd)) { C._on = U.view === 'all' ? 'all' : cd; C.scrollTo({ left: Math.max(0, on.offsetLeft - (C.clientWidth - on.offsetWidth) / 2), behavior: 'smooth' }); }
 }
 function welcome() {
@@ -396,7 +487,12 @@ function renderHoje() {
   const id = curDay(); if (!id) return `<div class="empty"><h2>Sem dias ainda</h2><button class="btn pri" data-act="addday">${ico('plus')}Adicionar dia</button></div>`;
   const i = dayIdx(id), d = dayOf(id), c = dcol(id), list = stopsOf(id), done = list.filter(s => isDone(s.id)).length, nx = list.find(s => !isDone(s.id)), legs = legsOf(id);
   const spent = D.exps.filter(x => x.day === id).reduce((a, x) => a + num(x.amount), 0);
+  const sc = schedule(id), tks = pendingTk();
   let h = `<div class="shead"><div><div class="eyebrow">Dia ${i + 1} · ${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</div><h2>${esc(d.title || 'Roteiro do dia')}</h2></div><div class="ring" style="--p:${list.length ? done / list.length * 100 : 0};--c:${c}"><span>${done}/${list.length}</span></div></div>`;
+  const wxc = wxChip(id, true); if (wxc || sc.start != null) h += `<div class="dayline">${wxc}${sc.start != null && list.length ? `<span class="wx">${ico('today', 'sm')}${hm(sc.start)} → ${hm(sc.end)}</span>` : ''}</div>`;
+  h += rainAlert(id);
+  if (tks.length) h += `<button class="tkbar" data-act="tickets"><span>${ico('ticket', 'sm')}</span><b>${tks.length === 1 ? 'Falta 1 ingresso para comprar' : `Faltam ${tks.length} ingressos para comprar`}</b>${ico('chev', 'sm')}</button>`;
+  if (d.date === TODAY && nx && sc.by[nx.id]) { const late = nowMin() - sc.by[nx.id].arr; if (late > 15) h += `<div class="banner warnb">${ico('info', 'sm')}<span>Você está cerca de <b>${fmtDur(late)}</b> atrasado em relação ao plano.${(() => { const z = list.slice(list.indexOf(nx)).find(s => s.time && sc.by[s.id].arr + late > toMin(s.time) + 10); return z ? ` Pode não dar tempo de chegar a <b>${esc(z.name)}</b> às ${esc(z.time)}.` : ''; })()}</span></div>`; }
   const stay = stayFor(id);
   h += stay ? `<button class="homebar" data-act="stay" data-id="${esc(stay.id)}"><span class="hi">${ico('home', 'sm')}</span><span class="ht"><small>${atHome(id) ? 'Você está na hospedagem' : 'Hospedagem'}</small><b>${esc(stay.name)}</b></span><span class="hgo">${ico('nav', 'sm')}Ir</span></button>`
     : `<button class="homebar ghost" data-act="addstay"><span class="hi">${ico('home', 'sm')}</span><span class="ht"><b>Adicionar hospedagem</b><small>Aparece em todos os dias e leva você de volta</small></span>${ico('plus', 'sm')}</button>`;
@@ -405,7 +501,8 @@ function renderHoje() {
     const n = list.indexOf(nx) + 1, lg = legs[nx.id], away = U.pos && hasLL(nx) ? hav(U.pos, nx) : null;
     const after = list[list.indexOf(nx) + 1];
     h += `<div class="nextc" style="--c:${c}"><div class="row"><span class="badge">${n}</span><div style="flex:1"><div class="eyebrow">${done ? 'Próxima parada' : 'Primeira parada'}${nx.time ? ' · ' + esc(nx.time) : ''}</div><h3>${esc(nx.name)}</h3>
-      <div class="meta"><span>${ico(CATS[nx.cat]?.[1] || 'pin', 'sm')}${esc(CATS[nx.cat]?.[0] || '')}</span>${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : (lg && done ? `<span>${legTxt(lg, id)}</span>` : '')}</div>
+      <div class="meta"><span>${ico(CATS[nx.cat]?.[1] || 'pin', 'sm')}${esc(CATS[nx.cat]?.[0] || '')}</span><span>${ico('clock', 'sm')}${sc.by[nx.id].auto ? '≈ ' : ''}${fmtDur(sc.by[nx.id].dur)} no local</span>${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : (lg && done ? `<span>${legTxt(lg, id)}</span>` : '')}${tkBadge(nx)}</div>
+      <p class="tiny" style="margin:6px 0 0;color:var(--ink-2)">Chegada prevista <b>${hm(sc.by[nx.id].arr)}</b> · saída <b>${hm(sc.by[nx.id].dep)}</b>${sc.by[nx.id].late ? ` <span style="color:var(--acc)">· ${fmtDur(sc.by[nx.id].late)} depois do horário marcado</span>` : ''}</p>
       ${nx.note ? `<p class="tiny" style="margin:8px 0 0;color:var(--ink-2)">${esc(nx.note)}</p>` : ''}</div></div>
       ${hasLL(nx) ? routeButtons(nx, n, c) + `<div class="btns fill"><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei no ${n}</button></div>` : `<div class="btns fill"><button class="btn pri" data-act="edit" data-id="${esc(nx.id)}">${ico('pin')}Definir local</button><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei</button></div>`}
       ${after ? `<p class="tiny mut" style="margin:12px 0 0">Depois: <b style="color:var(--ink)">${esc(after.name)}</b>${after.time ? ' às ' + esc(after.time) : ''}${legs[after.id] ? ' · ' + fmtMin(legs[after.id][0]) : ''}</p>` : '<p class="tiny mut" style="margin:12px 0 0">Última parada do dia</p>'}</div>`;
@@ -418,7 +515,8 @@ function renderHoje() {
   if (stay && firstLL) h += `<li class="hrow"><time>Saída</time><button class="dot hdot" data-act="stay" data-id="${esc(stay.id)}" aria-label="Hospedagem">${ico('home', 'sm')}</button><button class="tb" data-act="stay" data-id="${esc(stay.id)}"><b>${esc(stay.name)}</b><small>Hospedagem</small></button></li><li class="leg"><span></span><i></i><a class="legl" href="${gmLeg(stay, firstLL, id)}" target="_blank" rel="noopener"><b>${ico('home', 'sm')} → ${list.indexOf(firstLL) + 1}</b><span>${esc(firstLL.name)}</span><em>${ico('nav', 'sm')}Maps</em></a></li>`;
   list.forEach((s, j) => {
     if (j) { const lk = legLink(s, j, legs); if (lk) h += `<li class="leg"><span></span><i></i>${lk}</li>`; }
-    h += `<li class="${isDone(s.id) ? 'done' : ''}${s === nx ? ' now' : ''}"><time>${esc(s.time || '—')}</time><button class="dot" data-act="toggle" data-id="${esc(s.id)}" aria-label="${isDone(s.id) ? 'Desmarcar' : 'Marcar visitado'}: ${esc(s.name)}">${isDone(s.id) ? ico('check', 'sm') : j + 1}</button><button class="tb" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(CATS[s.cat]?.[0] || '')}${hasLL(s) ? '' : ' · <span style="color:var(--acc)">sem local</span>'}</small></button></li>`;
+    const P = sc.by[s.id];
+    h += `<li class="${isDone(s.id) ? 'done' : ''}${s === nx ? ' now' : ''}"><time${s.time ? '' : ' class="est" title="horário previsto"'}>${esc(s.time || hm(P.arr))}</time><button class="dot" data-act="toggle" data-id="${esc(s.id)}" aria-label="${isDone(s.id) ? 'Desmarcar' : 'Marcar visitado'}: ${esc(s.name)}">${isDone(s.id) ? ico('check', 'sm') : j + 1}</button><button class="tb" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${hm(P.arr)}–${hm(P.dep)} · ${P.auto ? '≈ ' : ''}${fmtDur(P.dur)} no local${hasLL(s) ? '' : ' · <span style="color:var(--acc)">sem local</span>'}</small>${P.late ? `<small class="late">Chega ${fmtDur(P.late)} depois do horário marcado</small>` : P.wait >= 30 ? `<small class="free">${fmtDur(P.wait)} livres antes</small>` : ''}${tkBadge(s)}</button></li>`;
   });
   if (stay && lastLL) h += `<li class="leg"><span></span><i></i>${homeLink(lastLL, id, list.indexOf(lastLL) + 1)}</li><li class="hrow"><time>Volta</time><button class="dot hdot" data-act="stay" data-id="${esc(stay.id)}" aria-label="Hospedagem">${ico('home', 'sm')}</button><button class="tb" data-act="stay" data-id="${esc(stay.id)}"><b>${esc(stay.name)}</b><small>Fim do dia</small></button></li>`;
   h += `</ol>`;
@@ -434,10 +532,10 @@ function renderRoteiro() {
   let h = `<div class="shead"><div><div class="eyebrow">${one ? `Dia ${oi + 1} de ${all.length} · ${stopsOf(one.id).length} pontos` : `${all.length} ${all.length === 1 ? 'dia' : 'dias'} · ${total} ${total === 1 ? 'ponto' : 'pontos'}`}</div><h2>${one ? 'Roteiro do dia' : 'Roteiro completo'}</h2></div><button class="btn tonal sm" style="margin-left:auto" data-act="share">${ico('share', 'sm')}Enviar</button></div>`;
   h += ds.map(d => {
     const i = dayIdx(d.id), c = dcol(d.id), list = stopsOf(d.id), legs = legsOf(d.id), m = modeOf(d.id), url = gmDay(list);
-    const tot = Object.values(legs).reduce((a, l) => [a[0] + l[0], a[1] + l[1]], [0, 0]);
-    return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}${list.length > 1 ? ' · ' + fmtMin(tot[0]) + ' em deslocamento' : ''}</small></div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
-    <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(s.time || 'sem horário')} · ${esc(CATS[s.cat]?.[0] || '')}${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small></button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
-    <div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
+    const sc = schedule(d.id), wxc = wxChip(d.id, false);
+    return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}</small>${list.length ? `<small class="dsum">${hm(sc.start)} → ${hm(sc.end)} · ${fmtDur(sc.visit)} nos lugares${sc.travel ? ' · ' + fmtDur(sc.travel) + ' de deslocamento' : ''}</small>` : ''}${wxc ? `<div class="dayline" style="margin:6px 0 0">${wxc}</div>` : (wxChip(d.id, true) ? `<div class="dayline" style="margin:6px 0 0">${wxChip(d.id, true)}</div>` : '')}</div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
+    <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${s.time ? esc(s.time) : '≈ ' + hm(sc.by[s.id].arr)} · ${sc.by[s.id].auto ? '≈ ' : ''}${fmtDur(sc.by[s.id].dur)} no local${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small>${sc.by[s.id].late ? `<small class="late">Chega ${fmtDur(sc.by[s.id].late)} depois do horário marcado</small>` : ''}${tkBadge(s)}</button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
+    ${rainAlert(d.id) ? `<div style="padding:0 14px">${rainAlert(d.id)}</div>` : ''}<div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
   }).join('');
   h += `<div class="btns fill">${one ? `<button class="btn line" data-act="view" data-id="all">Ver todos os dias</button>` : ''}<button class="btn line" data-act="addday">${ico('plus')}Adicionar dia</button></div>
   <div class="btns fill" style="margin-top:10px"><button class="btn tonal" data-act="txtai">${ico('copy')}Copiar roteiro em texto para IA</button></div>`;
@@ -484,9 +582,14 @@ function renderMais() {
 }
 function renderStopCard(id) {
   const s = D.stops.find(x => x.id === id); if (!s) { U.sel = null; return renderTab(); }
-  const list = stopsOf(s.day), n = list.indexOf(s) + 1, di = dayIdx(s.day), c = dcol(s.day), lg = legsOf(s.day)[s.id], away = U.pos && hasLL(s) ? hav(U.pos, s) : null;
+  const list = stopsOf(s.day), n = list.indexOf(s) + 1, di = dayIdx(s.day), c = dcol(s.day), lg = legsOf(s.day)[s.id], away = U.pos && hasLL(s) ? hav(U.pos, s) : null, P = schedule(s.day).by[s.id];
   return `<div class="shead"><button class="btn line ic sm" data-act="back" aria-label="Voltar">${ico('back', 'sm')}</button><div style="flex:1"><div class="eyebrow" style="color:${c}">Dia ${di + 1} · Parada ${n}${s.time ? ' · ' + esc(s.time) : ''}</div><h2>${esc(s.name)}</h2></div></div>
   <div class="meta" style="margin:-6px 0 12px"><span>${ico(CATS[s.cat]?.[1] || 'pin', 'sm')}${esc(CATS[s.cat]?.[0] || '')}</span>${lg ? `<span>${legTxt(lg, s.day)} da parada anterior</span>` : ''}${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : ''}${isDone(s.id) ? `<span style="color:var(--ok)">${ico('check', 'sm')}Visitado</span>` : ''}</div>
+  <div class="plan"><div><small>Chegada prevista</small><b>${hm(P.arr)}</b></div><div><small>Tempo no local</small><b>${P.auto ? '≈ ' : ''}${fmtDur(P.dur)}</b></div><div><small>Saída</small><b>${hm(P.dep)}</b></div></div>
+  ${P.late ? `<p class="tiny" style="margin:-4px 0 10px;color:var(--acc)">Pelo plano, você chega ${fmtDur(P.late)} depois do horário marcado (${esc(s.time)}).</p>` : ''}${P.auto ? `<p class="tiny mut" style="margin:-4px 0 10px">Tempo estimado pelo tipo de lugar. Ajuste em Editar se quiser.</p>` : ''}
+  ${s.tk === 'buy' ? `<div class="tkrow">${ico('ticket', 'sm')}<span><b>Ingresso: falta comprar</b></span>${safeUrl(s.tkurl) ? `<a class="btn pri sm" href="${esc(safeUrl(s.tkurl))}" target="_blank" rel="noopener">Comprar</a>` : ''}<button class="btn tonal sm" data-act="tkok" data-id="${esc(s.id)}">Já comprei</button></div>`
+    : s.tk === 'ok' ? `<div class="tkrow ok">${ico('ticket', 'sm')}<span><b>Ingresso comprado</b>${s.tkcode ? `<small>${esc(s.tkcode)}</small>` : ''}</span></div>`
+    : !s.tk && paidHint(s) ? `<div class="tkrow hint">${ico('ticket', 'sm')}<span><b>Costuma precisar de ingresso</b></span><button class="btn line sm" data-act="tkbuy" data-id="${esc(s.id)}">Preciso comprar</button><button class="btn line sm" data-act="tkno" data-id="${esc(s.id)}">Não precisa</button></div>` : ''}
   ${s.addr ? `<p class="tiny mut" style="margin:0 0 10px">${esc(s.addr)}</p>` : ''}${s.note ? `<div class="soft tiny" style="margin:0 0 14px;white-space:pre-wrap">${esc(s.note)}</div>` : ''}
   ${(() => { if (!hasLL(s)) return `<div class="btns fill" style="margin-bottom:10px"><button class="btn pri" data-act="edit" data-id="${esc(s.id)}">${ico('pin')}Definir local no mapa</button></div>`;
     const nt = nextOf(s), hl = homeLink(s, s.day, n);
@@ -520,7 +623,7 @@ function renderSheet() {
   b.scrollTop = key === U.lastCard ? st : 0; U.lastCard = key;
 }
 function render() {
-  header(); chips(); modeSwitch(); renderSheet(); drawMarkers(); drawStays(); drawRoutes();
+  header(); chips(); modeSwitch(); renderSheet(); setTimeout(ensureWx, 50); drawMarkers(); drawStays(); drawRoutes();
   document.querySelectorAll('.nav button').forEach(x => x.classList.toggle('on', x.dataset.tab === U.tab));
   const key = U.view + '|' + visibleDays().map(id => stopsOf(id).filter(hasLL).map(s => s.id + s.lat + s.lng).join()).join('/');
   if (map && key !== U.fitted && !U.place && !U.pick) { U.fitted = key; fitView(); }
@@ -545,13 +648,17 @@ function editStop(s) {
   <label class="f">Nome no roteiro<input name="sname" required maxlength="80" value="${esc(draft.name || '')}" placeholder="Preenchido ao escolher o local; pode mudar"></label>
   ${(() => { const l = stopsOf(draft.day), idx = l.findIndex(x => x.id === draft.id), tot = idx >= 0 ? l.length : l.length + 1, cur = draft._pos || (idx >= 0 ? idx + 1 : tot);
     return `<div class="g3"><label class="f">Dia<select name="day">${days().map((x, i) => `<option value="${esc(x.id)}" ${x.id === draft.day ? 'selected' : ''}>Dia ${i + 1}</option>`).join('')}</select></label><label class="f">Ordem<select name="pos">${Array.from({ length: tot }, (_, k) => `<option value="${k + 1}" ${k + 1 === cur ? 'selected' : ''}>${k + 1}º</option>`).join('')}</select></label><label class="f">Horário<input type="time" name="time" value="${esc(draft.time || '')}"></label></div>`; })()}
+  <div class="g2"><label class="f">Tempo no local<select name="dur">${[0, 15, 30, 45, 60, 90, 120, 150, 180, 240, 300, 360].map(v => `<option value="${v}" ${(+draft.dur || 0) === v ? 'selected' : ''}>${v ? fmtDur(v) : `Auto · ≈ ${fmtDur(estDur(draft))}`}</option>`).join('')}</select></label>
+  <label class="f">Ingresso<select name="tk"><option value="">${paidHint(draft) ? 'Costuma precisar' : 'Não sei'}</option>${Object.entries(TK).map(([k, v]) => `<option value="${k}" ${draft.tk === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
+  ${draft.tk === 'buy' || draft.tk === 'ok' ? `<div class="g2"><label class="f">Link para comprar<input name="tkurl" inputmode="url" maxlength="300" value="${esc(draft.tkurl || '')}" placeholder="https://..."></label><label class="f">Código / observação<input name="tkcode" maxlength="80" value="${esc(draft.tkcode || '')}" placeholder="Ex.: reserva 4821, 10h"></label></div>` : ''}
   <label class="f">Tipo<select name="cat">${Object.entries(CATS).map(([k, v]) => `<option value="${k}" ${k === (draft.cat || 'turismo') ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
   <label class="f">Anotações<textarea name="note" maxlength="500" placeholder="Ingresso, horário de funcionamento, dica…">${esc(draft.note || '')}</textarea></label>
   <div class="btns fill">${isNew ? '' : `<button type="button" class="btn line" data-act="delstop" data-id="${esc(draft.id)}">${ico('trash', 'sm')}Excluir</button>`}<button class="btn pri">Salvar</button></div></form>`);
   mountPreview(draft);
   if (isNew && !hasLL(draft)) setTimeout(() => $('#locq')?.focus(), 80);
 }
-function readStop() { const f = $('#fStop'); if (!f) return; draft.name = f.sname.value.trim(); draft._pos = +f.pos.value || 0; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
+const readExtra = f => { draft.dur = +f.dur.value || 0; draft.tk = f.tk.value || ''; if (f.tkurl) draft.tkurl = f.tkurl.value.trim(); if (f.tkcode) draft.tkcode = f.tkcode.value.trim(); };
+function readStop() { const f = $('#fStop'); if (!f) return; readExtra(f); draft.name = f.sname.value.trim(); draft._pos = +f.pos.value || 0; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
 function newStop(day, extra = {}) { const l = stopsOf(day); return { id: uid(), day, order: l.length ? Math.max(...l.map(s => s.order || 0)) + 1 : 0, name: '', cat: 'turismo', time: '', note: '', ...extra }; }
 // mini mapa com balão para conferir (e ajustar arrastando) o local escolhido
 let prevMap = null;
@@ -624,7 +731,7 @@ function closePlaceSilent() { U.place = null; if (dropMarker) { dropMarker.remov
 const b64u = bytes => { let s = ''; bytes.forEach(b => s += String.fromCharCode(b)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
 const unb64u = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; const bin = atob(s); return Uint8Array.from(bin, c => c.charCodeAt(0)); };
 async function packTrip(withExp) {
-  const o = { v: 2, t: D.trip, d: D.days, s: D.stops.map(({ id, day, order, name, cat, time, note, lat, lng, addr, u }) => ({ id, day, order, name, cat, time, note, lat, lng, addr, u })), x: D.del };
+  const o = { v: 2, t: D.trip, d: D.days, s: D.stops.map(({ id, day, order, name, cat, time, note, lat, lng, addr, dur, tk, tkurl, tkcode, u }) => ({ id, day, order, name, cat, time, note, lat, lng, addr, dur, tk, tkurl, tkcode, u })), x: D.del };
   o.h = stays(); if (withExp) o.e = D.exps;
   const json = JSON.stringify(o);
   try { const buf = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer(); return 'z' + b64u(new Uint8Array(buf)); }
@@ -638,7 +745,7 @@ async function unpackTrip(code) {
 function sanitize(o) {
   if (!o || typeof o !== 'object') throw new Error('inválido');
   const t = o.t || o.trip || {};
-  const cleanStop = s => ({ id: str(s.id, 40), day: str(s.day, 40), order: num(s.order), name: str(s.name, 80), cat: CATS[s.cat] ? s.cat : 'outro', time: /^\d\d:\d\d$/.test(s.time) ? s.time : '', note: str(s.note, 500), lat: Number.isFinite(+s.lat) && s.lat !== null ? +s.lat : undefined, lng: Number.isFinite(+s.lng) && s.lng !== null ? +s.lng : undefined, addr: str(s.addr, 160), u: num(s.u) });
+  const cleanStop = s => ({ id: str(s.id, 40), day: str(s.day, 40), order: num(s.order), name: str(s.name, 80), cat: CATS[s.cat] ? s.cat : 'outro', time: /^\d\d:\d\d$/.test(s.time) ? s.time : '', note: str(s.note, 500), lat: Number.isFinite(+s.lat) && s.lat !== null ? +s.lat : undefined, lng: Number.isFinite(+s.lng) && s.lng !== null ? +s.lng : undefined, addr: str(s.addr, 160), dur: Math.max(0, Math.min(900, Math.round(num(s.dur)))) || undefined, tk: TK[s.tk] ? s.tk : undefined, tkurl: safeUrl(str(s.tkurl, 300)) || undefined, tkcode: str(s.tkcode, 80) || undefined, u: num(s.u) });
   return {
     trip: { name: str(t.name, 60) || 'Viagem', people: [str(t.people?.[0], 24) || 'Eu', str(t.people?.[1], 24) || 'Acompanhante'], budget: num(t.budget), mode: t.mode === 'car' ? 'car' : 'foot', u: num(t.u) },
     days: (o.d || o.days || []).filter(d => d && d.id).map(d => ({ id: str(d.id, 40), date: pdate(d.date) ? d.date : '', title: str(d.title, 50), mode: d.mode === 'foot' ? 'foot' : d.mode === 'car' ? 'car' : undefined, u: num(d.u) })),
@@ -671,7 +778,7 @@ function tripText(o = {}) {
     const l = stopsOf(d.id);
     if (!l.length) L.push('(nenhum ponto ainda)');
     l.forEach((s, j) => {
-      L.push(`${j + 1}. ${s.time ? s.time + ' – ' : ''}${s.name} (${CATS[s.cat]?.[0] || 'Outro'})${o.addr && s.addr ? ' – ' + s.addr.replace(/ · /g, ', ') : ''}`);
+      L.push(`${j + 1}. ${s.time ? s.time + ' – ' : ''}${s.name} (${CATS[s.cat]?.[0] || 'Outro'}, ~${fmtDur(durOf(s))} no local)${s.tk === 'buy' ? ' [ingresso: falta comprar]' : s.tk === 'ok' ? ' [ingresso comprado]' : ''}${o.addr && s.addr ? ' – ' + s.addr.replace(/ · /g, ', ') : ''}`);
       if (o.notes && s.note) L.push(`   Nota: ${s.note}`);
     });
   });
@@ -747,14 +854,14 @@ function locate() {
 }
 
 /* ================= exemplo ================= */
-const EX = [['Centro e Pão de Açúcar', [['AquaRio', -22.8935, -43.1924, '09:00', 'turismo', 'Aquário marinho na Gamboa. Compre o ingresso antes pelo site.'], ['Real Gabinete Português de Leitura', -22.9057, -43.1820, '11:00', 'turismo', 'Biblioteca histórica; entrada gratuita.'], ['Confeitaria Colombo', -22.9050, -43.1777, '12:30', 'comida', 'Almoço no Centro.'], ['Escadaria Selarón', -22.9153, -43.1791, '14:30', 'turismo', ''], ['Bondinho do Pão de Açúcar', -22.9550, -43.1650, '16:30', 'mirante', 'Fique até o pôr do sol.'], ['Praia de Copacabana', -22.9711, -43.1822, '19:30', 'praia', 'Jantar no calçadão.']]],
-  ['Cristo e Zona Sul', [['Cristo Redentor', -22.9519, -43.2105, '08:00', 'turismo', 'Suba cedo pelo trem do Corcovado: menos fila e luz melhor.'], ['Jardim Botânico', -22.9674, -43.2245, '11:00', 'turismo', ''], ['Praia de Ipanema', -22.9868, -43.2045, '14:00', 'praia', 'Posto 9.'], ['Pedra do Arpoador', -22.9887, -43.1923, '17:30', 'mirante', 'Pôr do sol com aplausos.'], ['Arcos da Lapa', -22.9132, -43.1800, '20:30', 'comida', 'Samba à noite.']]],
-  ['Arraial do Cabo', [['Rodoviária Novo Rio', -22.8990, -43.2090, '06:30', 'transp', 'Ônibus para Arraial (cerca de 3h).'], ['Praia do Forno', -22.9692, -42.0108, '10:30', 'praia', 'Trilha curta a partir da Praia dos Anjos.'], ['Prainhas do Pontal do Atalaia', -22.9927, -41.9969, '13:30', 'praia', ''], ['Mirante do Pontal do Atalaia', -22.9940, -41.9925, '16:30', 'mirante', '']]]];
+const EX = [['Centro e Pão de Açúcar', [['AquaRio', -22.8935, -43.1924, '09:00', 'turismo', 'Aquário marinho na Gamboa. Compre o ingresso antes pelo site.'], ['Real Gabinete Português de Leitura', -22.9057, -43.1820, '11:45', 'turismo', 'Biblioteca histórica; entrada gratuita.'], ['Confeitaria Colombo', -22.9050, -43.1777, '12:30', 'comida', 'Almoço no Centro.'], ['Escadaria Selarón', -22.9153, -43.1791, '14:30', 'turismo', ''], ['Bondinho do Pão de Açúcar', -22.9550, -43.1650, '16:30', 'mirante', 'Fique até o pôr do sol.'], ['Praia de Copacabana', -22.9711, -43.1822, '20:00', 'praia', 'Jantar no calçadão.']]],
+  ['Cristo e Zona Sul', [['Cristo Redentor', -22.9519, -43.2105, '08:00', 'turismo', 'Suba cedo pelo trem do Corcovado: menos fila e luz melhor.'], ['Jardim Botânico', -22.9674, -43.2245, '12:00', 'turismo', ''], ['Praia de Ipanema', -22.9868, -43.2045, '15:00', 'praia', 'Posto 9.'], ['Pedra do Arpoador', -22.9887, -43.1923, '19:00', 'mirante', 'Pôr do sol com aplausos.'], ['Arcos da Lapa', -22.9132, -43.1800, '21:30', 'comida', 'Samba à noite.']]],
+  ['Arraial do Cabo', [['Rodoviária Novo Rio', -22.8990, -43.2090, '06:30', 'transp', 'Ônibus para Arraial (cerca de 3h).'], ['Praia do Forno', -22.9692, -42.0108, '10:30', 'praia', 'Trilha curta a partir da Praia dos Anjos.'], ['Prainhas do Pontal do Atalaia', -22.9927, -41.9969, '14:30', 'praia', ''], ['Mirante do Pontal do Atalaia', -22.9940, -41.9925, '17:45', 'mirante', '']]]];
 function loadExample() {
   const st = D.style; D = blank(); D.style = st; D.created = true;
   D.trip = touch({ name: 'Rio + Arraial (exemplo)', people: ['Eu', 'Acompanhante'], budget: 2500, mode: 'foot' });
   EX.forEach((d, i) => { const id = 'd' + (i + 1); D.days.push(touch({ id, date: ymd(new Date(2027, 0, 9 + i)), title: d[0] }));
-    d[1].forEach(([name, lat, lng, time, cat, note], j) => D.stops.push(touch({ id: uid(), day: id, order: j, name, lat, lng, time, cat, note }))); });
+    d[1].forEach(([name, lat, lng, time, cat, note], j) => D.stops.push(touch({ id: uid(), day: id, order: j, name, lat, lng, time, cat, note, ...(/AquaRio|Pão de Açúcar/.test(name) ? { tk: 'buy' } : /Cristo/.test(name) ? { tk: 'ok', tkcode: 'Trem do Corcovado às 08:00' } : {}) }))); });
   D.stays.push(touch({ id: uid(), name: 'Hotel em Copacabana', lat: -22.9672, lng: -43.1789, addr: 'Av. Atlântica · Copacabana · Rio de Janeiro', from: ymd(new Date(2027, 0, 9)), to: ymd(new Date(2027, 0, 10)) }), touch({ id: uid(), name: 'Pousada na Praia dos Anjos', lat: -22.9727, lng: -42.0233, addr: 'Praia dos Anjos · Arraial do Cabo', from: ymd(new Date(2027, 0, 11)), to: '' }));
   [['Ingressos do AquaRio', 'ingresso', 300, 0, 'd1'], ['Almoço na Colombo', 'comida', 140, 1, 'd1'], ['Trem do Corcovado', 'ingresso', 180, 0, 'd2'], ['Ônibus para Arraial', 'transp', 190, 0, 'd3'], ['Hospedagem (3 noites)', 'hotel', 960, 1, '']].forEach(([desc, cat, amount, payer, day], k) => D.exps.push(touch({ id: uid(), desc, cat, amount, payer, split: 'both', day, at: Date.now() + k })));
   U.view = null; U.fitted = ''; commit(); setSnap('half'); toast('Exemplo carregado. Edite à vontade.');
@@ -807,6 +914,8 @@ document.addEventListener('click', async e => {
     case 'layers': $('#layers').hidden = false; renderLayers(); break;
     case 'style': setStyle(id); $('#layers').hidden = true; render(); if (U.tab === 'mais' && U.snap === 'full') setSnap('half'); toast('Mapa: ' + STYLE_NAMES[id]); break;
     case 'share': share(); break;
+    case 'tickets': ticketsModal(); break;
+    case 'tkok': case 'tkbuy': case 'tkno': { const s = D.stops.find(x => x.id === id); if (s) { s.tk = a === 'tkok' ? 'ok' : a === 'tkbuy' ? 'buy' : 'no'; touch(s); commit(); if (!$('#modal').hidden && a === 'tkok') ticketsModal(); toast(a === 'tkok' ? 'Ingresso marcado como comprado' : a === 'tkbuy' ? 'Adicionado aos ingressos para comprar' : 'Ok, sem ingresso'); } break; }
     case 'txtai': shareAI(); break;
     case 'txtcopy': { const t = tripText(TXT_OPTS); try { await navigator.clipboard.writeText(t); toast('Roteiro copiado! Cole na conversa com a IA.'); } catch (err) { const ta = $('#txtPrev'); if (ta) { ta.removeAttribute('readonly'); ta.focus(); ta.select(); } toast('Selecione o texto e copie'); } break; }
     case 'txtshare': { const t = tripText(TXT_OPTS); if (navigator.share) { try { await navigator.share({ title: 'Roteiro: ' + D.trip.name, text: t }); } catch (err) { } } else { try { await navigator.clipboard.writeText(t); toast('Roteiro copiado! Cole na conversa com a IA.'); } catch (err) { toast('Use o botão Copiar'); } } break; }
@@ -835,7 +944,7 @@ document.addEventListener('click', async e => {
     case 'mclose': mclose(); break;
   }
 });
-function readStopKeep() { const f = $('#fStop'); if (!f) return; const nm = f.sname.value.trim(); if (nm) draft.name = nm; draft._pos = +f.pos.value || 0; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
+function readStopKeep() { const f = $('#fStop'); if (!f) return; readExtra(f); const nm = f.sname.value.trim(); if (nm) draft.name = nm; draft._pos = +f.pos.value || 0; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
 function openStop(id) { const s = D.stops.find(x => x.id === id); if (!s) return; closePlaceSilent(); U.stay = null; U.sel = id; if (U.view !== 'all' && s.day !== curDay()) U.view = s.day; render(); if (U.snap === 'full') setSnap('half'); else if (U.snap === 'peek') setSnap('half'); if (hasLL(s)) flyTo(s.lng, s.lat, 14); }
 document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target, fid = f.getAttribute('id');
@@ -846,6 +955,8 @@ document.addEventListener('submit', e => {
     U.view = null; commit(); setSnap('half'); toast('Viagem criada! Busque um lugar para começar.'); return; }
   if (fid === 'fStop') { readStop(); if (!draft.name) { toast('Dê um nome ao ponto'); return; }
     const s = { ...draft }, pos = s._pos; delete s._auto; delete s._pos; if (!hasLL(s)) { delete s.lat; delete s.lng; }
+    if (s.tkurl && !safeUrl(s.tkurl)) { if (/^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(s.tkurl)) s.tkurl = 'https://' + s.tkurl; if (!safeUrl(s.tkurl)) { toast('O link do ingresso precisa começar com https://'); return; } }
+    if (!s.dur) delete s.dur; if (!s.tk) { delete s.tk; delete s.tkurl; delete s.tkcode; } else if (s.tk === 'no') { delete s.tkurl; delete s.tkcode; }
     const others = stopsOf(s.day).filter(x => x.id !== s.id), at = Math.max(1, Math.min(others.length + 1, pos || others.length + 1));
     others.splice(at - 1, 0, s); others.forEach((x, k) => { if (x === s) s.order = k; else if (x.order !== k) { x.order = k; touch(x); } });
     upsert('stops', s); mclose(); commit(); toast(hasLL(s) ? 'Ponto salvo' : 'Ponto salvo. Falta escolher o local no mapa.'); return; }
@@ -859,6 +970,7 @@ document.addEventListener('submit', e => {
 document.addEventListener('change', async e => {
   if (e.target.dataset && e.target.dataset.txt) { TXT_OPTS[e.target.dataset.txt] = e.target.checked; const p = $('#txtPrev'); if (p) p.value = tripText(TXT_OPTS); return; }
   if (e.target.name === 'day' && e.target.closest('#fStop')) { readStopKeep(); draft._pos = 0; editStop(draft); return; }
+  if (e.target.name === 'tk' && e.target.closest('#fStop')) { readStopKeep(); editStop(draft); return; }
   if (e.target.id !== 'importFile' || !e.target.files[0]) return;
   try { const o = sanitize(JSON.parse(await e.target.files[0].text())); U.incoming = o;
     modal(`<h2>Restaurar cópia</h2><p class="mut" style="margin:-6px 0 14px">${esc(o.trip.name)} · ${o.days.length} dias · ${o.stops.length} pontos</p><div class="btns fill">${D.created ? '<button class="btn line" data-act="impmerge">Juntar</button>' : ''}<button class="btn pri" data-act="impreplace">Restaurar</button></div>`);
@@ -869,7 +981,7 @@ $('#bLayers').addEventListener('click', () => { const L = $('#layers'); L.hidden
 $('#bFit').addEventListener('click', () => { closePlaceSilent(); fitView(); });
 $('#bLocate').addEventListener('click', locate);
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); U.deferred = e; });
-addEventListener('online', () => drawRoutes());
+addEventListener('online', () => { drawRoutes(); ensureWx(); });
 
 // limpa dados do assistente de IA (removido)
 try { ['rr-gemini-key', 'rr-gemini-model', 'rr-gemini-lite', 'rr-gemini-ok', 'rr-chat'].forEach(k => localStorage.removeItem(k)); } catch (e) { }

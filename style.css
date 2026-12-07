@@ -259,3 +259,24 @@ h1,h2,h3,.num{font-family:var(--head);margin:0;letter-spacing:-.01em;line-height
 .btn.uber{background:#000;color:#fff}
 .btn.b99{background:#ffdd00;color:#111;font-weight:800;min-width:64px}
 
+
+/* tempo, agenda e ingressos */
+.dayline{display:flex;flex-wrap:wrap;gap:6px;margin:-6px 0 12px}
+.wx{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:600;color:var(--ink-2);background:var(--surface);border-radius:10px;padding:5px 9px;white-space:nowrap}
+.wx.rain{background:#eaf2ff;color:#1d4ed8}.wx.off{color:var(--mut);font-weight:500}
+.chipwx{display:inline-flex;align-items:center;gap:3px;font-weight:600;opacity:.85}
+.banner.warnb{background:#fff7e6;color:#8a4b00;align-items:flex-start}.banner.warnb .i{flex:none;margin-top:1px}
+.tkbar{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:#fff4f2;color:#b42318;border-radius:14px;padding:11px 12px;margin:0 0 12px;font-size:14px}
+.tkbar b{flex:1;font-weight:600}
+.tkb{display:inline-flex;align-items:center;gap:4px;margin-top:4px;font-size:11.5px;font-weight:700;color:#b42318;background:#fff4f2;border-radius:8px;padding:3px 7px;width:max-content}
+.tkb.ok{color:#067647;background:#ecfdf3}
+.tl .tb small.late,.stop .tx small.late{display:block;color:var(--acc);font-weight:600}
+.tl .tb small.free{display:block;color:var(--ok)}
+.tl time.est{color:var(--mut);font-weight:600;font-style:italic}
+.dsum{display:block;color:var(--ink-2)!important;font-weight:500}
+.plan{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 12px}
+.plan div{background:var(--surface);border-radius:12px;padding:8px 10px}
+.plan small{display:block;font-size:11.5px;color:var(--mut)}.plan b{font:800 16px var(--head)}
+.tkrow{display:flex;align-items:center;flex-wrap:wrap;gap:8px;background:#fff4f2;color:#b42318;border-radius:14px;padding:10px 12px;margin:0 0 12px}
+.tkrow span{flex:1;min-width:120px}.tkrow small{display:block;color:var(--ink-2)}
+.tkrow.ok{background:#ecfdf3;color:#067647}.tkrow.hint{background:var(--surface);color:var(--ink-2)}
