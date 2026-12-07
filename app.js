@@ -144,26 +144,64 @@ function parseOH(oh, wd) {
   // regras entendidas que não incluem o dia = fechado nesse dia (como no OpenStreetMap)
   return used ? res : (parsed && !bad ? { closed: true } : null);
 }
+// horários oficiais divulgados pelos próprios locais (abre, fecha, última entrada) — conferidos em dez/2026
+// semana: [dom, seg, ter, qua, qui, sex, sáb]; null = fechado
+const H = (o, c, l) => ({ open: o, close: c, last: l }), ALL = h => [h, h, h, h, h, h, h];
+const OFFICIAL = [
+  { re: /cristo redentor|corcovado/, w: ALL(H('08:00', '', '18:00')), note: 'Última entrada = último trem/van de subida' },
+  { re: /pao de acucar|bondinho|morro da urca/, w: [H('07:30', '21:00', '19:30'), ...Array(5).fill(H('08:30', '21:00', '19:30')), H('07:30', '21:00', '19:30')], note: 'Última entrada = último embarque de subida' },
+  { re: /aquario|aquarrio/, w: [H('09:00', '18:00', '17:00'), ...Array(5).fill(H('09:00', '17:00', '16:00')), H('09:00', '18:00', '17:00')], note: 'Feriados seguem o horário de fim de semana' },
+  { re: /museu do amanha/, w: [H('10:00', '18:00', '17:00'), null, ...Array(5).fill(H('10:00', '18:00', '17:00'))] },
+  { re: /real gabinete/, w: [null, ...Array(5).fill(H('10:00', '17:00', '')), null] },
+  { re: /museu de arte do rio|^mar$|\bmar museu/, w: [H('11:00', '18:00', '17:00'), H('11:00', '18:00', '17:00'), H('11:00', '18:00', '17:00'), null, H('11:00', '18:00', '17:00'), H('11:00', '18:00', '17:00'), H('11:00', '18:00', '17:00')] },
+  { re: /maracana/, w: ALL(H('09:00', '17:00', '16:30')), note: 'Em dia de jogo o tour fecha mais cedo' },
+  { re: /forte de copacabana/, w: [H('10:00', '19:00', ''), null, ...Array(5).fill(H('10:00', '19:00', ''))] },
+  { re: /museu imperial/, w: [H('10:00', '18:00', '17:15'), null, ...Array(5).fill(H('10:00', '18:00', '17:15'))] },
+  { re: /futuros|oi futuro/, w: [H('11:00', '20:00', ''), null, null, H('11:00', '20:00', ''), H('11:00', '20:00', ''), H('11:00', '20:00', ''), H('11:00', '20:00', '')] },
+  { re: /ccbb|centro cultural banco do brasil/, w: [H('09:00', '20:00', ''), H('09:00', '20:00', ''), null, H('09:00', '20:00', ''), H('09:00', '20:00', ''), H('09:00', '20:00', ''), H('09:00', '20:00', '')] },
+  { re: /museu (casa )?do pontal/, w: [H('10:00', '18:00', '17:30'), null, null, null, H('10:00', '18:00', '17:30'), H('10:00', '18:00', '17:30'), H('10:00', '18:00', '17:30')] },
+  { re: /bioparque/, w: [H('09:00', '17:00', '16:00'), null, null, H('09:00', '17:00', '16:00'), H('09:00', '17:00', '16:00'), H('09:00', '17:00', '16:00'), H('09:00', '17:00', '16:00')] },
+  { re: /jardim botanico/, w: [H('08:00', '17:00', ''), H('08:00', '17:00', ''), H('08:00', '17:00', ''), H('11:00', '17:00', ''), H('08:00', '17:00', ''), H('08:00', '17:00', ''), H('08:00', '17:00', '')] },
+  { re: /parque lage/, w: ALL(H('08:00', '17:00', '')) }];
+const officialOf = s => { const n = norm(s.name); return OFFICIAL.find(o => o.re.test(n)) || null; };
 const weekdayOf = dayId => { const d = dayOf(dayId), dt = d && pdate(d.date); return dt ? dt.getDay() : null; };
 function hoursOf(s) {
-  const wd = weekdayOf(s.day);
+  const wd = weekdayOf(s.day); let h = null;
   if (s.open || s.close || s.last || (s.offd && s.offd.length)) {
     if (wd != null && (s.offd || []).includes(wd)) return { closed: true, src: 'me' };
-    return { open: s.open || '', close: s.close || '', last: s.last || '', src: 'me' };
+    h = { open: s.open || '', close: s.close || '', last: s.last || '', src: 'me' };
+  } else {
+    const o = officialOf(s);
+    if (o && wd != null) { const d = o.w[wd]; h = d ? { ...d, src: 'guia', note: o.note || '' } : { closed: true, src: 'guia' }; }
+    else if (o) h = { src: 'guia', raw: 'Varia conforme o dia da semana' };
+    else { const c = ohGet(s); if (c && c.oh) { const r = wd == null ? null : parseOH(c.oh, wd); h = r ? { ...r, last: '', raw: c.oh, src: 'osm' } : { raw: c.oh, src: 'osm' }; } }
   }
-  const c = ohGet(s); if (!c || !c.oh) return null;
-  const r = wd == null ? null : parseOH(c.oh, wd);
-  return r ? { ...r, last: '', raw: c.oh, src: 'osm' } : { raw: c.oh, src: 'osm' };
+  // última entrada não divulgada: estima 30 min antes de fechar
+  if (h && !h.closed && !h.last && h.close) { h.last = hm(toMin(h.close) - 30); h.lastEst = true; }
+  return h;
 }
+// nível de urgência do horário: bad = não dá (fechado / depois da última entrada), warn = apertado, ok = tranquilo
 function hoursWarn(h, arr, dep) {
-  if (!h) return '';
-  if (h.closed) return 'Fechado neste dia da semana';
+  if (!h) return null;
+  if (h.closed) return { lvl: 'bad', msg: 'Fechado neste dia da semana' };
   const o = toMin(h.open), c = toMin(h.close), l = toMin(h.last);
-  if (l != null && arr > l) return `Chega depois da última entrada (${h.last})`;
-  if (c != null && arr >= c) return `Chega depois do fechamento (${h.close})`;
-  if (o != null && arr < o && o - arr >= 10) return `Só abre às ${h.open}`;
-  if (c != null && dep > c) return `Fecha às ${h.close}: dá só ${fmtDur(c - arr)} lá`;
-  return '';
+  if (l != null && arr > l) return { lvl: 'bad', msg: `Chega ${hm(arr)}, depois da última entrada (${h.last}${h.lastEst ? ', estimada' : ''})` };
+  if (c != null && arr >= c) return { lvl: 'bad', msg: `Chega ${hm(arr)}, depois do fechamento (${h.close})` };
+  if (o != null && arr < o && o - arr >= 10) return { lvl: 'warn', msg: `Chega ${hm(arr)}, antes de abrir (${h.open})` };
+  if (c != null && dep > c) return { lvl: 'warn', msg: `Fecha às ${h.close}: só ${fmtDur(c - arr)} lá dentro (planejado ${fmtDur(dep - arr)})` };
+  if (l != null && l - arr < 30) return { lvl: 'warn', msg: `Chega ${hm(arr)}, só ${l - arr} min antes da última entrada (${h.last})` };
+  if (c != null || l != null) return { lvl: 'ok', msg: `Aberto até ${h.close || '—'}${h.last ? ' · última entrada ' + h.last : ''}` };
+  return null;
+}
+const URG = { bad: ['URGENTE', 'bad'], warn: ['ATENÇÃO', 'warn'], ok: ['OK', 'ok'] };
+const urgPill = (w, short) => w ? `<span class="urg ${w.lvl}"><b>${URG[w.lvl][0]}</b>${short && w.lvl === 'ok' ? '' : ' ' + esc(w.msg)}</span>` : '';
+function dayAlerts(dayId) {
+  const sc = schedule(dayId), l = stopsOf(dayId).filter(s => !isDone(s.id)), bad = l.filter(s => sc.by[s.id].hw && sc.by[s.id].hw.lvl === 'bad'), warn = l.filter(s => sc.by[s.id].hw && sc.by[s.id].hw.lvl === 'warn');
+  if (!bad.length && !warn.length) return '';
+  const lv = bad.length ? 'bad' : 'warn', all = [...bad, ...warn];
+  return `<div class="alertbox ${lv}"><div class="ah">${ico('clock', 'sm')}<b>${bad.length ? `${bad.length} ${bad.length === 1 ? 'ponto não vai dar' : 'pontos não vão dar'} no horário` : `${warn.length} ${warn.length === 1 ? 'ponto com horário apertado' : 'pontos com horário apertado'}`}</b></div>
+    <p>Reorganize a ordem ou os horários para não perder a entrada:</p>
+    <div class="al">${all.map(s => `<button data-act="stop" data-id="${esc(s.id)}"><i class="${sc.by[s.id].hw.lvl}"></i><span><b>${stopsOf(dayId).indexOf(s) + 1}. ${esc(s.name)}</b><small>${esc(sc.by[s.id].hw.msg)}</small></span>${ico('chev', 'sm')}</button>`).join('')}</div></div>`;
 }
 // busca o horário no OpenStreetMap (Overpass), um ponto por vez
 const OHQ = []; let ohBusy = false;
@@ -336,11 +374,11 @@ function drawMarkers() {
   if (!map) return;
   markers.forEach(m => m.remove()); markers = [];
   for (const id of visibleDays()) {
-    const list = stopsOf(id), nx = list.find(s => !isDone(s.id)), c = dcol(id);
+    const list = stopsOf(id), nx = list.find(s => !isDone(s.id)), c = dcol(id), scm = schedule(id);
     list.forEach((s, i) => {
       if (!hasLL(s)) return;
       const el = document.createElement('div'); el.className = 'mk';
-      el.innerHTML = `<button class="pin${isDone(s.id) ? ' done' : ''}${U.view !== 'all' && nx === s ? ' next' : ''}${U.sel === s.id ? ' sel' : ''}" style="--c:${c}" aria-label="${i + 1}. ${esc(s.name)}"><b>${isDone(s.id) ? '✓' : i + 1}</b></button>`;
+      el.innerHTML = `<button class="pin${isDone(s.id) ? ' done' : ''}${U.view !== 'all' && nx === s ? ' next' : ''}${U.sel === s.id ? ' sel' : ''}" style="--c:${c}" aria-label="${i + 1}. ${esc(s.name)}"><b>${isDone(s.id) ? '✓' : i + 1}</b>${!isDone(s.id) && scm.by[s.id].hw && scm.by[s.id].hw.lvl !== 'ok' ? `<i class="pal ${scm.by[s.id].hw.lvl}"></i>` : ''}</button>`;
       el.addEventListener('click', ev => { ev.stopPropagation(); openStop(s.id); });
       markers.push(new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -6] }).setLngLat([s.lng, s.lat]).addTo(map));
       el.removeAttribute('aria-label'); el.removeAttribute('role'); el.tabIndex = -1;
@@ -559,6 +597,7 @@ function renderHoje() {
   let h = `<div class="shead"><div><div class="eyebrow">Dia ${i + 1} · ${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</div><h2>${esc(d.title || 'Roteiro do dia')}</h2></div><div class="ring" style="--p:${list.length ? done / list.length * 100 : 0};--c:${c}"><span>${done}/${list.length}</span></div></div>`;
   const wxc = wxChip(id, true); if (wxc || sc.start != null) h += `<div class="dayline">${wxc}${sc.start != null && list.length ? `<span class="wx">${ico('today', 'sm')}${hm(sc.start)} → ${hm(sc.end)}</span>` : ''}</div>`;
   h += rainAlert(id);
+  h += dayAlerts(id);
   if (tks.length) h += `<button class="tkbar" data-act="tickets"><span>${ico('ticket', 'sm')}</span><b>${tks.length === 1 ? 'Falta 1 ingresso para comprar' : `Faltam ${tks.length} ingressos para comprar`}</b>${ico('chev', 'sm')}</button>`;
   if (d.date === TODAY && nx && sc.by[nx.id]) { const late = nowMin() - sc.by[nx.id].arr; if (late > 15) h += `<div class="banner warnb">${ico('info', 'sm')}<span>Você está cerca de <b>${fmtDur(late)}</b> atrasado em relação ao plano.${(() => { const z = list.slice(list.indexOf(nx)).find(s => s.time && sc.by[s.id].arr + late > toMin(s.time) + 10); return z ? ` Pode não dar tempo de chegar a <b>${esc(z.name)}</b> às ${esc(z.time)}.` : ''; })()}</span></div>`; }
   const stay = stayFor(id);
@@ -570,7 +609,7 @@ function renderHoje() {
     const after = list[list.indexOf(nx) + 1];
     h += `<div class="nextc" style="--c:${c}"><div class="row"><span class="badge">${n}</span><div style="flex:1"><div class="eyebrow">${done ? 'Próxima parada' : 'Primeira parada'}${nx.time ? ' · ' + esc(nx.time) : ''}</div><h3>${esc(nx.name)}</h3>
       <div class="meta"><span>${ico(CATS[nx.cat]?.[1] || 'pin', 'sm')}${esc(CATS[nx.cat]?.[0] || '')}</span><span>${ico('clock', 'sm')}${sc.by[nx.id].auto ? '≈ ' : ''}${fmtDur(sc.by[nx.id].dur)} no local</span>${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : (lg && done ? `<span>${legTxt(lg, id)}</span>` : '')}${tkBadge(nx)}</div>
-      <p class="tiny" style="margin:6px 0 0;color:var(--ink-2)">Chegada prevista <b>${hm(sc.by[nx.id].arr)}</b> · saída <b>${hm(sc.by[nx.id].dep)}</b>${sc.by[nx.id].late ? ` <span style="color:var(--acc)">· ${fmtDur(sc.by[nx.id].late)} depois do horário marcado</span>` : ''}${sc.by[nx.id].hrs && sc.by[nx.id].hrs.close ? ` · fecha <b>${esc(sc.by[nx.id].hrs.close)}</b>` : ''}${sc.by[nx.id].hrs && sc.by[nx.id].hrs.last ? ` · última entrada <b>${esc(sc.by[nx.id].hrs.last)}</b>` : ''}${sc.by[nx.id].hw ? `<br><span style="color:var(--acc)">${esc(sc.by[nx.id].hw)}</span>` : ''}</p>
+      <p class="tiny" style="margin:6px 0 0;color:var(--ink-2)">Chegada prevista <b>${hm(sc.by[nx.id].arr)}</b> · saída <b>${hm(sc.by[nx.id].dep)}</b>${sc.by[nx.id].late ? ` <span style="color:var(--acc)">· ${fmtDur(sc.by[nx.id].late)} depois do horário marcado</span>` : ''}${sc.by[nx.id].hrs && sc.by[nx.id].hrs.last ? ` · última entrada <b>${esc(sc.by[nx.id].hrs.last)}</b>` : ''}</p>${sc.by[nx.id].hw ? `<div style="margin-top:8px">${urgPill(sc.by[nx.id].hw)}</div>` : ''}
       ${nx.note ? `<p class="tiny" style="margin:8px 0 0;color:var(--ink-2)">${esc(nx.note)}</p>` : ''}</div></div>
       ${hasLL(nx) ? routeButtons(nx, n, c) + `<div class="btns fill"><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei no ${n}</button></div>` : `<div class="btns fill"><button class="btn pri" data-act="edit" data-id="${esc(nx.id)}">${ico('pin')}Definir local</button><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei</button></div>`}
       ${after ? `<p class="tiny mut" style="margin:12px 0 0">Depois: <b style="color:var(--ink)">${esc(after.name)}</b>${after.time ? ' às ' + esc(after.time) : ''}${legs[after.id] ? ' · ' + fmtMin(legs[after.id][0]) : ''}</p>` : '<p class="tiny mut" style="margin:12px 0 0">Última parada do dia</p>'}</div>`;
@@ -584,7 +623,7 @@ function renderHoje() {
   list.forEach((s, j) => {
     if (j) { const lk = legLink(s, j, legs); if (lk) h += `<li class="leg"><span></span><i></i>${lk}</li>`; }
     const P = sc.by[s.id];
-    h += `<li class="${isDone(s.id) ? 'done' : ''}${s === nx ? ' now' : ''}"><time${s.time ? '' : ' class="est" title="horário previsto"'}>${esc(s.time || hm(P.arr))}</time><button class="dot" data-act="toggle" data-id="${esc(s.id)}" aria-label="${isDone(s.id) ? 'Desmarcar' : 'Marcar visitado'}: ${esc(s.name)}">${isDone(s.id) ? ico('check', 'sm') : j + 1}</button><button class="tb" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${hm(P.arr)}–${hm(P.dep)} · ${P.auto ? '≈ ' : ''}${fmtDur(P.dur)} no local${hasLL(s) ? '' : ' · <span style="color:var(--acc)">sem local</span>'}</small>${P.hw ? `<small class="late">${ico('clock', 'sm')} ${esc(P.hw)}</small>` : ''}${P.late ? `<small class="late">Chega ${fmtDur(P.late)} depois do horário marcado</small>` : P.wait >= 30 ? `<small class="free">${fmtDur(P.wait)} livres antes</small>` : ''}${P.hrs && P.hrs.close && !P.hw ? `<small class="hrs">Aberto até ${esc(P.hrs.close)}${P.hrs.last ? ' · última entrada ' + esc(P.hrs.last) : ''}</small>` : ''}${tkBadge(s)}</button></li>`;
+    h += `<li class="${isDone(s.id) ? 'done' : ''}${s === nx ? ' now' : ''}"><time${s.time ? '' : ' class="est" title="horário previsto"'}>${esc(s.time || hm(P.arr))}</time><button class="dot" data-act="toggle" data-id="${esc(s.id)}" aria-label="${isDone(s.id) ? 'Desmarcar' : 'Marcar visitado'}: ${esc(s.name)}">${isDone(s.id) ? ico('check', 'sm') : j + 1}</button><button class="tb" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${hm(P.arr)}–${hm(P.dep)} · ${P.auto ? '≈ ' : ''}${fmtDur(P.dur)} no local${hasLL(s) ? '' : ' · <span style="color:var(--acc)">sem local</span>'}</small>${P.hw && P.hw.lvl !== 'ok' ? urgPill(P.hw) : ''}${P.late ? `<small class="late">Chega ${fmtDur(P.late)} depois do horário marcado</small>` : P.wait >= 30 ? `<small class="free">${fmtDur(P.wait)} livres antes</small>` : ''}${P.hw && P.hw.lvl === 'ok' ? `<small class="hrs">${ico('check', 'sm')}${esc(P.hw.msg)}</small>` : ''}${tkBadge(s)}</button></li>`;
   });
   if (stay && lastLL) h += `<li class="leg"><span></span><i></i>${homeLink(lastLL, id, list.indexOf(lastLL) + 1)}</li><li class="hrow"><time>Volta</time><button class="dot hdot" data-act="stay" data-id="${esc(stay.id)}" aria-label="Hospedagem">${ico('home', 'sm')}</button><button class="tb" data-act="stay" data-id="${esc(stay.id)}"><b>${esc(stay.name)}</b><small>Fim do dia</small></button></li>`;
   h += `</ol>`;
@@ -602,8 +641,8 @@ function renderRoteiro() {
     const i = dayIdx(d.id), c = dcol(d.id), list = stopsOf(d.id), legs = legsOf(d.id), m = modeOf(d.id), url = gmDay(list);
     const sc = schedule(d.id), wxc = wxChip(d.id, false);
     return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}</small>${list.length ? `<small class="dsum">${hm(sc.start)} → ${hm(sc.end)} · ${fmtDur(sc.visit)} nos lugares${sc.travel ? ' · ' + fmtDur(sc.travel) + ' de deslocamento' : ''}</small>` : ''}${wxc ? `<div class="dayline" style="margin:6px 0 0">${wxc}</div>` : (wxChip(d.id, true) ? `<div class="dayline" style="margin:6px 0 0">${wxChip(d.id, true)}</div>` : '')}</div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
-    <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${s.time ? esc(s.time) : '≈ ' + hm(sc.by[s.id].arr)} · ${sc.by[s.id].auto ? '≈ ' : ''}${fmtDur(sc.by[s.id].dur)} no local${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small>${sc.by[s.id].hw ? `<small class="late">${esc(sc.by[s.id].hw)}</small>` : ''}${sc.by[s.id].late ? `<small class="late">Chega ${fmtDur(sc.by[s.id].late)} depois do horário marcado</small>` : ''}${tkBadge(s)}</button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
-    ${rainAlert(d.id) ? `<div style="padding:0 14px">${rainAlert(d.id)}</div>` : ''}<div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
+    <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${s.time ? esc(s.time) : '≈ ' + hm(sc.by[s.id].arr)} · ${sc.by[s.id].auto ? '≈ ' : ''}${fmtDur(sc.by[s.id].dur)} no local${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small>${sc.by[s.id].hw && sc.by[s.id].hw.lvl !== 'ok' ? urgPill(sc.by[s.id].hw) : sc.by[s.id].hw ? `<small class="hrs">${esc(sc.by[s.id].hw.msg)}</small>` : ''}${sc.by[s.id].late ? `<small class="late">Chega ${fmtDur(sc.by[s.id].late)} depois do horário marcado</small>` : ''}${tkBadge(s)}</button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
+    ${dayAlerts(d.id) ? `<div style="padding:4px 14px 0">${dayAlerts(d.id)}</div>` : ''}${rainAlert(d.id) ? `<div style="padding:0 14px">${rainAlert(d.id)}</div>` : ''}<div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
   }).join('');
   h += `<div class="btns fill">${one ? `<button class="btn line" data-act="view" data-id="all">Ver todos os dias</button>` : ''}<button class="btn line" data-act="addday">${ico('plus')}Adicionar dia</button></div>
   <div class="btns fill" style="margin-top:10px"><button class="btn tonal" data-act="txtai">${ico('copy')}Copiar roteiro em texto para IA</button></div>`;
@@ -652,13 +691,13 @@ function hoursBlock(s, P) {
   const h = P.hrs, wd = weekdayOf(s.day), dn = wd != null ? WD_PT[wd].toLowerCase() : 'neste dia', c = ohGet(s), loading = !h && hasLL(s) && !ohKnown(s) && navigator.onLine;
   let body;
   if (h && h.closed) body = `<b class="bad">Fechado ${wd != null ? 'às ' + ['domingos', 'segundas', 'terças', 'quartas', 'quintas', 'sextas', 'sábados'][wd] : 'neste dia'}</b>`;
-  else if (h && (h.open || h.close)) body = `<b>${esc(h.open || '?')} – ${esc(h.close || '?')}</b><span>Última entrada: ${h.last ? '<b>' + esc(h.last) + '</b>' : '<span class="mut">não informada</span>'}</span>`;
+  else if (h && (h.open || h.close || h.last)) body = `<b>${h.close ? esc(h.open || '?') + ' – ' + esc(h.close) : 'Abre ' + esc(h.open || '?')}</b><span>Última entrada: <b>${esc(h.last || '—')}</b>${h.lastEst ? ' <span class="mut">(estimada)</span>' : ''}</span>`;
   else if (h && h.raw) body = `<span class="mut">Horário no mapa: ${esc(h.raw)}</span>`;
   else body = `<span class="mut">${loading ? 'Procurando o horário…' : 'Horário não encontrado no mapa.'}</span>`;
   return `<div class="hours"><div class="hh">${ico('clock', 'sm')}<span>Funcionamento (${dn})</span></div><div class="hb">${body}</div>
-    ${P.hw && !(h && h.closed) ? `<p class="bad tiny" style="margin:6px 0 0">${esc(P.hw)}</p>` : ''}
-    <p class="tiny mut" style="margin:6px 0 0">${h && h.src === 'me' ? 'Informado por você.' : h && h.src === 'osm' ? `Fonte: OpenStreetMap${c && c.n ? ' (' + esc(c.n) + ')' : ''}. Pode estar desatualizado: confira no site oficial.` : 'Adicione o horário em Editar para o app avisar na agenda.'}</p>
-    <div class="btns" style="margin-top:8px"><a class="btn line sm" href="https://www.google.com/search?q=${encodeURIComponent('horário de funcionamento ' + s.name + ' última entrada')}" target="_blank" rel="noopener">${ico('search', 'sm')}Horário oficial</a><button class="btn line sm" data-act="edit" data-id="${esc(s.id)}">${ico('edit', 'sm')}${h && h.src === 'me' ? 'Editar horário' : 'Informar horário'}</button></div></div>`;
+    ${P.hw && !(h && h.closed) ? `<div style="margin-top:8px">${urgPill(P.hw)}</div>` : ''}
+    <p class="tiny mut" style="margin:6px 0 0">${h && h.src === 'guia' ? `Horário oficial divulgado pelo local (conferido em dez/2026).${h.note ? ' ' + esc(h.note) + '.' : ''} Feriados e alta temporada podem mudar.` : h && h.src === 'osm' ? `Fonte: OpenStreetMap${c && c.n ? ' (' + esc(c.n) + ')' : ''}. Pode estar desatualizado.` : h && h.src === 'me' ? 'Horário salvo neste ponto.' : 'Este lugar não tem horário de visitação cadastrado.'}${h && h.lastEst ? ' A última entrada não é divulgada: estimamos 30 min antes de fechar.' : ''}</p>
+    <div class="btns" style="margin-top:8px"><a class="btn line sm" href="https://www.google.com/search?q=${encodeURIComponent('horário de funcionamento ' + s.name + ' última entrada')}" target="_blank" rel="noopener">${ico('search', 'sm')}Confirmar no site oficial</a></div></div>`;
 }
 function renderStopCard(id) {
   const s = D.stops.find(x => x.id === id); if (!s) { U.sel = null; return renderTab(); }
@@ -733,11 +772,6 @@ function editStop(s) {
   <div class="g2"><label class="f">Tempo no local<select name="dur">${[0, 15, 30, 45, 60, 90, 120, 150, 180, 240, 300, 360].map(v => `<option value="${v}" ${(+draft.dur || 0) === v ? 'selected' : ''}>${v ? fmtDur(v) : `Auto · ≈ ${fmtDur(estDur(draft))}`}</option>`).join('')}</select></label>
   <label class="f">Ingresso<select name="tk"><option value="">${paidHint(draft) ? 'Costuma precisar' : 'Não sei'}</option>${Object.entries(TK).map(([k, v]) => `<option value="${k}" ${draft.tk === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
   ${draft.tk === 'buy' || draft.tk === 'ok' ? `<div class="g2"><label class="f">Link para comprar<input name="tkurl" inputmode="url" maxlength="300" value="${esc(draft.tkurl || '')}" placeholder="https://..."></label><label class="f">Código / observação<input name="tkcode" maxlength="80" value="${esc(draft.tkcode || '')}" placeholder="Ex.: reserva 4821, 10h"></label></div>` : ''}
-  ${(() => { const c = hasLL(draft) ? OH[ohKey(draft)] : null, wd = weekdayOf(draft.day), auto = c && c.oh && wd != null ? parseOH(c.oh, wd) : null;
-    return `<div class="f">Funcionamento <span class="mut" style="font-weight:400">(opcional)</span>
-    <div class="g3" style="margin-top:6px"><label class="f sub">Abre<input type="time" name="open" value="${esc(draft.open || '')}"></label><label class="f sub">Fecha<input type="time" name="close" value="${esc(draft.close || '')}"></label><label class="f sub">Última entrada<input type="time" name="last" value="${esc(draft.last || '')}"></label></div>
-    <div class="wdays"><span>Fechado em:</span>${WD_PT.map((n, i) => `<label><input type="checkbox" name="offd" value="${i}" ${(draft.offd || []).includes(i) ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div>
-    ${c && c.oh ? `<div class="ohhint">${ico('clock', 'sm')}<span>No mapa: <b>${esc(c.oh)}</b></span>${auto && !auto.closed ? `<button type="button" class="btn tonal sm" data-act="ohuse">Usar</button>` : ''}</div>` : ''}</div>`; })()}
   <label class="f">Tipo<select name="cat">${Object.entries(CATS).map(([k, v]) => `<option value="${k}" ${k === (draft.cat || 'turismo') ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
   <label class="f">Anotações<textarea name="note" maxlength="500" placeholder="Ingresso, horário de funcionamento, dica…">${esc(draft.note || '')}</textarea></label>
   <div class="btns fill">${isNew ? '' : `<button type="button" class="btn line" data-act="delstop" data-id="${esc(draft.id)}">${ico('trash', 'sm')}Excluir</button>`}<button class="btn pri">Salvar</button></div></form>`);
@@ -949,9 +983,9 @@ const EX = [['Centro e Pão de Açúcar', [['AquaRio', -22.8935, -43.1924, '09:0
 function loadExample() {
   const st = D.style; D = blank(); D.style = st; D.created = true;
   D.trip = touch({ name: 'Rio + Arraial (exemplo)', people: ['Eu', 'Acompanhante'], budget: 2500, mode: 'foot' });
-  EX.forEach((d, i) => { const id = 'd' + (i + 1); D.days.push(touch({ id, date: ymd(new Date(2027, 0, 9 + i)), title: d[0] }));
+  EX.forEach((d, i) => { const id = 'd' + (i + 1); D.days.push(touch({ id, date: ymd(new Date(2027, 0, 6 + i)), title: d[0] }));
     d[1].forEach(([name, lat, lng, time, cat, note], j) => D.stops.push(touch({ id: uid(), day: id, order: j, name, lat, lng, time, cat, note, ...(/AquaRio|Pão de Açúcar/.test(name) ? { tk: 'buy' } : /Cristo/.test(name) ? { tk: 'ok', tkcode: 'Trem do Corcovado às 08:00' } : {}) }))); });
-  D.stays.push(touch({ id: uid(), name: 'Hotel em Copacabana', lat: -22.9672, lng: -43.1789, addr: 'Av. Atlântica · Copacabana · Rio de Janeiro', from: ymd(new Date(2027, 0, 9)), to: ymd(new Date(2027, 0, 10)) }), touch({ id: uid(), name: 'Pousada na Praia dos Anjos', lat: -22.9727, lng: -42.0233, addr: 'Praia dos Anjos · Arraial do Cabo', from: ymd(new Date(2027, 0, 11)), to: '' }));
+  D.stays.push(touch({ id: uid(), name: 'Hotel em Copacabana', lat: -22.9672, lng: -43.1789, addr: 'Av. Atlântica · Copacabana · Rio de Janeiro', from: ymd(new Date(2027, 0, 6)), to: ymd(new Date(2027, 0, 7)) }), touch({ id: uid(), name: 'Pousada na Praia dos Anjos', lat: -22.9727, lng: -42.0233, addr: 'Praia dos Anjos · Arraial do Cabo', from: ymd(new Date(2027, 0, 8)), to: '' }));
   [['Ingressos do AquaRio', 'ingresso', 300, 0, 'd1'], ['Almoço na Colombo', 'comida', 140, 1, 'd1'], ['Trem do Corcovado', 'ingresso', 180, 0, 'd2'], ['Ônibus para Arraial', 'transp', 190, 0, 'd3'], ['Hospedagem (3 noites)', 'hotel', 960, 1, '']].forEach(([desc, cat, amount, payer, day], k) => D.exps.push(touch({ id: uid(), desc, cat, amount, payer, split: 'both', day, at: Date.now() + k })));
   U.view = null; U.fitted = ''; commit(); setSnap('half'); toast('Exemplo carregado. Edite à vontade.');
 }

@@ -296,3 +296,21 @@ h1,h2,h3,.num{font-family:var(--head);margin:0;letter-spacing:-.01em;line-height
 .wdays input:focus-visible+span{outline:3px solid color-mix(in srgb,var(--pri) 55%,transparent)}
 .ohhint{display:flex;align-items:center;gap:8px;margin:10px 0 0;background:var(--pri-2);color:#123b7a;border-radius:12px;padding:8px 10px;font-weight:500;font-size:13px}
 .ohhint span{flex:1;min-width:0;overflow-wrap:anywhere}
+
+/* urgência de horário */
+.urg{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-top:5px;font-size:12px;font-weight:600;border-radius:9px;padding:4px 8px;line-height:1.35}
+.urg b{font:800 10.5px var(--head);letter-spacing:.04em;padding:1px 6px;border-radius:6px;color:#fff}
+.urg.bad{background:#fde8e6;color:#9f1c11}.urg.bad b{background:#d92d20}
+.urg.warn{background:#fff3dc;color:#8a4b00}.urg.warn b{background:#f79009}
+.urg.ok{background:#e9f8ef;color:#067647}.urg.ok b{background:#12a36b}
+.tl .tb small.hrs .i{width:13px;height:13px;vertical-align:-2px;margin-right:3px;color:var(--ok)}
+.alertbox{border-radius:16px;padding:12px;margin:0 0 12px;border:1.5px solid}
+.alertbox.bad{background:#fff5f4;border-color:#f3b4ad;color:#9f1c11}.alertbox.warn{background:#fffaf0;border-color:#f6d39b;color:#8a4b00}
+.alertbox .ah{display:flex;align-items:center;gap:8px;font-size:15px}
+.alertbox p{margin:4px 0 8px;font-size:13px;color:var(--ink-2)}
+.alertbox .al{display:grid;gap:6px}
+.alertbox .al button{display:flex;align-items:center;gap:10px;text-align:left;background:#fff;border-radius:12px;padding:9px 10px;min-height:48px}
+.alertbox .al span{flex:1;min-width:0}.alertbox .al b{display:block;color:var(--ink);font-size:14px}.alertbox .al small{color:var(--ink-2);font-size:12.5px}
+.alertbox .al i{width:10px;height:10px;border-radius:50%;flex:none}.alertbox .al i.bad{background:#d92d20}.alertbox .al i.warn{background:#f79009}
+.pin .pal{position:absolute;top:-5px;right:-5px;width:14px;height:14px;border-radius:50%;border:2.5px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.pin .pal.bad{background:#d92d20}.pin .pal.warn{background:#f79009}
