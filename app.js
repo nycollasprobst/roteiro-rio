@@ -21,7 +21,7 @@ const fmtMin = s => { const m = Math.round(s / 60); if (m < 60) return m + ' min
 let toastT = 0;
 const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600); };
 const COLORS = ['#ff5a46', '#0a6cff', '#12a36b', '#8b5cf6', '#f59e0b', '#ec4899', '#0891b2', '#65a30d'];
-const CATS = { turismo: ['Ponto turístico', 'star'], praia: ['Praia', 'wave'], mirante: ['Mirante / trilha', 'eye'], comida: ['Restaurante / bar', 'food'], hotel: ['Hospedagem', 'bed'], transp: ['Transporte', 'bus'], compras: ['Compras', 'bag'], outro: ['Outro', 'pin'] };
+const CATS = { turismo: ['Ponto turístico', 'star'], praia: ['Praia', 'wave'], mirante: ['Mirante / trilha', 'eye'], comida: ['Restaurante / bar', 'food'], hotel: ['Hospedagem', 'bed'], transp: ['Transporte', 'bus'], chegada: ['Chegada na cidade', 'flag'], compras: ['Compras', 'bag'], outro: ['Outro', 'pin'] };
 const ECATS = { comida: ['Alimentação', 'food', '#f59e0b'], transp: ['Transporte', 'bus', '#0a6cff'], hotel: ['Hospedagem', 'bed', '#8b5cf6'], ingresso: ['Ingressos e passeios', 'ticket', '#ff5a46'], compras: ['Compras', 'bag', '#ec4899'], outro: ['Outros', 'dots', '#6b7684'] };
 const RJ_BBOX = [-45.1, -23.6, -40.7, -20.6];
 const inRJ = (lat, lng) => lat > RJ_BBOX[1] && lat < RJ_BBOX[3] && lng > RJ_BBOX[0] && lng < RJ_BBOX[2];
@@ -135,11 +135,11 @@ const KNOWN = [
   [/mosteiro|igreja|convento|catedral/, 40, 0], [/museu|centro cultural|galeria/, 90, 0], [/trilha/, 180, 0], [/mirante/, 40, 0],
   [/praia|prainha/, 180, 0], [/parque|jardim/, 90, 0], [/shopping/, 90, 0], [/feira|mercado/, 60, 0],
   [/restaurante|churrascaria|pizzaria|almoco|jantar/, 75, 0], [/\bbar\b|boteco|botequim|samba/, 90, 0], [/cafe|cafeteria|padaria|confeitaria|sorveteria/, 45, 0]];
-const CAT_DUR = { turismo: 75, praia: 150, mirante: 45, comida: 75, hotel: 0, transp: 20, compras: 60, outro: 45 };
+const CAT_DUR = { chegada: 20, turismo: 75, praia: 150, mirante: 45, comida: 75, hotel: 0, transp: 20, compras: 60, outro: 45 };
 const known = s => { const n = norm(s.name); return KNOWN.find(k => k[0].test(n)); };
-const estDur = s => { const k = known(s); return k ? k[1] : (CAT_DUR[s.cat] ?? 45); };
+const estDur = s => { if (s.cat === 'chegada') return CAT_DUR.chegada; const k = known(s); return k ? k[1] : (CAT_DUR[s.cat] ?? 45); };
 const durOf = s => s.dur > 0 ? s.dur : estDur(s);
-const paidHint = s => { const k = known(s); return !!(k && k[2]); };
+const paidHint = s => { if (s.cat === 'chegada') return false; const k = known(s); return !!(k && k[2]); };
 const toMin = t => { const m = /^(\d\d):(\d\d)$/.exec(t || ''); return m ? +m[1] * 60 + +m[2] : null; };
 const hm = m => { m = ((Math.round(m) % 1440) + 1440) % 1440; return pad(Math.floor(m / 60)) + ':' + pad(m % 60); };
 const fmtDur = m => { m = Math.round(m); if (m < 60) return m + ' min'; const h = Math.floor(m / 60), r = m % 60; return h + 'h' + (r ? pad(r) : ''); };
@@ -191,6 +191,7 @@ const OFFICIAL = [
 const officialOf = s => { const n = norm(s.name); return OFFICIAL.find(o => o.re.test(n)) || null; };
 const weekdayOf = dayId => { const d = dayOf(dayId), dt = d && pdate(d.date); return dt ? dt.getDay() : null; };
 function hoursOf(s) {
+  if (isArr(s)) return null;
   const wd = weekdayOf(s.day); let h = null;
   if (s.open || s.close || s.last || (s.offd && s.offd.length)) {
     if (wd != null && (s.offd || []).includes(wd)) return { closed: true, src: 'me' };
@@ -265,11 +266,14 @@ function schedule(dayId) {
   const stay = stayFor(dayId), fLL = l.find(hasLL), lLL = [...l].reverse().find(hasLL);
   // no dia de trocar de hospedagem, sai da anterior e volta para a nova
   const pi = dayIdx(dayId), prev = pi > 0 ? stayFor(days()[pi - 1].id) : null, from = prev && stay && prev.id !== stay.id ? prev : stay;
-  res.leaveStay = from;
-  if (from && fLL && first) { res.leaveLeg = legBetween(from, fLL, dayId); res.leave = first.arr - Math.round(res.leaveLeg[0] / 60); res.travel += Math.round(res.leaveLeg[0] / 60); }
+  res.leaveStay = isArr(l[0]) ? null : from; res.arrive = isArr(l[0]) ? l[0] : null;
+  if (from && fLL && first && !isArr(l[0])) { res.leaveLeg = legBetween(from, fLL, dayId); res.leave = first.arr - Math.round(res.leaveLeg[0] / 60); res.travel += Math.round(res.leaveLeg[0] / 60); }
   if (stay && lLL && last && returnsHome(dayId)) { res.backLeg = uberLeg(lLL, stay); res.back = last.dep + Math.round(res.backLeg[0] / 60); res.travel += Math.round(res.backLeg[0] / 60); }
   return res;
 }
+// local de chegada na cidade (rodoviária, aeroporto…): o dia começa nele, sem trajeto antes
+const isArr = s => !!s && s.cat === 'chegada';
+const arrOf = dayId => { const f = stopsOf(dayId)[0]; return isArr(f) ? f : null; };
 // volta para a hospedagem? padrão: sim, menos no último dia da viagem
 const returnsHome = dayId => { const d = dayOf(dayId); if (d && typeof d.ret === 'boolean') return d.ret; return dayIdx(dayId) < days().length - 1; };
 // trecho entre a hospedagem e um ponto (mesmo critério de tempo dos outros trechos)
@@ -843,7 +847,7 @@ function renderHoje() {
   const spent = D.exps.filter(x => x.day === id).reduce((a, x) => a + num(x.amount), 0);
   const sc = schedule(id), tks = pendingTk();
   let h = `<div class="shead"><div><div class="eyebrow">Dia ${i + 1} · ${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</div><h2>${esc(d.title || 'Roteiro do dia')}</h2></div><div class="ring" style="--p:${list.length ? done / list.length * 100 : 0};--c:${c}"><span>${done}/${list.length}</span></div></div>`;
-  const wxc = wxChip(id, true); if (wxc || sc.start != null) h += `<div class="dayline">${wxc}${sc.start != null && list.length ? `<span class="wx">${ico('today', 'sm')}${sc.leave != null ? 'Sai ' + hm(sc.leave) : hm(sc.start)} → ${sc.back != null ? 'volta ' + hm(sc.back) : hm(sc.end)}</span>` : ''}</div>`;
+  const wxc = wxChip(id, true); if (wxc || sc.start != null) h += `<div class="dayline">${wxc}${sc.start != null && list.length ? `<span class="wx">${ico('today', 'sm')}${sc.leave != null ? 'Sai ' + hm(sc.leave) : sc.arrive ? 'Chega ' + hm(sc.start) : hm(sc.start)} → ${sc.back != null ? 'volta ' + hm(sc.back) : hm(sc.end)}</span>` : ''}</div>`;
   h += rainAlert(id);
   h += dayAlerts(id);
   if (tks.length) h += `<button class="tkbar" data-act="tickets"><span>${ico('ticket', 'sm')}</span><b>${tks.length === 1 ? 'Falta 1 ingresso para comprar' : `Faltam ${tks.length} ingressos para comprar`}</b>${ico('chev', 'sm')}</button>`;
@@ -855,13 +859,13 @@ function renderHoje() {
   if (nx) {
     const n = list.indexOf(nx) + 1, lg = legs[nx.id], away = U.pos && hasLL(nx) ? hav(U.pos, nx) : null;
     const after = list[list.indexOf(nx) + 1];
-    h += `<div class="nextc" style="--c:${c}">${wkImg(nx, 'nxph')}<div class="row"><span class="badge">${n}</span><div style="flex:1"><div class="eyebrow">${done ? 'Próxima parada' : 'Primeira parada'}${nx.time ? ' · ' + esc(nx.time) : ''}</div><h3>${esc(nx.name)}</h3>
+    h += `<div class="nextc" style="--c:${c}">${wkImg(nx, 'nxph')}<div class="row"><span class="badge">${n}</span><div style="flex:1"><div class="eyebrow">${isArr(nx) ? 'Chegada na cidade' : done ? 'Próxima parada' : 'Primeira parada'}${nx.time ? ' · ' + esc(nx.time) : ''}</div><h3>${esc(nx.name)}</h3>
       <div class="meta"><span>${ico(pinIcon(nx), 'sm')}${esc(CATS[nx.cat]?.[0] || '')}</span><span>${ico('clock', 'sm')}${sc.by[nx.id].auto ? '≈ ' : ''}${fmtDur(sc.by[nx.id].dur)} no local</span>${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : (lg && done ? `<span>${legTxt(lg, id)}</span>` : '')}${tkBadge(nx)}</div>
       <p class="tiny" style="margin:6px 0 0;color:var(--ink-2)">Chegada prevista <b>${hm(sc.by[nx.id].arr)}</b> · saída <b>${hm(sc.by[nx.id].dep)}</b>${sc.by[nx.id].late ? ` <span style="color:var(--acc)">· ${fmtDur(sc.by[nx.id].late)} depois do horário marcado</span>` : ''}${sc.by[nx.id].hrs && sc.by[nx.id].hrs.last ? ` · última entrada <b>${esc(sc.by[nx.id].hrs.last)}</b>` : ''}</p>${sc.by[nx.id].hw ? `<div style="margin-top:8px">${urgPill(sc.by[nx.id].hw)}</div>` : ''}
       ${nx.note ? `<p class="tiny" style="margin:8px 0 0;color:var(--ink-2)">${esc(nx.note)}</p>` : ''}</div></div>
-      ${hasLL(nx) ? liveBox(id) : ''}
-      ${hasLL(nx) && BK.on ? (() => { const pv = prevOf(nx), st = stayFor(id), f = U.pos && hav(U.pos, nx) < 40 ? [U.pos, 'Saindo de onde você está'] : pv ? [pv[0], `Do ponto ${pv[1]}`] : st ? [st, 'Da hospedagem'] : null; return f ? bikeCompareBox(f[0], nx, f[1]) : ''; })() : ''}
-      ${hasLL(nx) ? routeButtons(nx, n, c) + `<div class="btns fill"><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei no ${n}</button></div>` : `<div class="btns fill"><button class="btn pri" data-act="edit" data-id="${esc(nx.id)}">${ico('pin')}Definir local</button><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei</button></div>`}
+      ${hasLL(nx) && !isArr(nx) ? liveBox(id) : ''}
+      ${hasLL(nx) && BK.on && !isArr(nx) ? (() => { const pv = prevOf(nx), st = stayFor(id), f = U.pos && hav(U.pos, nx) < 40 ? [U.pos, 'Saindo de onde você está'] : pv ? [pv[0], `Do ponto ${pv[1]}`] : st ? [st, 'Da hospedagem'] : null; return f ? bikeCompareBox(f[0], nx, f[1]) : ''; })() : ''}
+      ${isArr(nx) ? `<div class="banner">${ico('flag', 'sm')}<span>Local de chegada na cidade: o roteiro do dia começa aqui, às <b>${hm(sc.by[nx.id].arr)}</b>.</span></div><div class="btns fill"><button class="btn pri" style="background:${c}" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei em ${esc(nx.name)}</button></div>` : hasLL(nx) ? routeButtons(nx, n, c) + `<div class="btns fill"><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei no ${n}</button></div>` : `<div class="btns fill"><button class="btn pri" data-act="edit" data-id="${esc(nx.id)}">${ico('pin')}Definir local</button><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei</button></div>`}
       ${after ? `<p class="tiny mut" style="margin:12px 0 0">Depois: <b style="color:var(--ink)">${esc(after.name)}</b>${after.time ? ' às ' + esc(after.time) : ''}${legs[after.id] ? ' · ' + fmtMin(legs[after.id][0]) : ''}</p>` : '<p class="tiny mut" style="margin:12px 0 0">Última parada do dia</p>'}</div>`;
   } else {
     const nd = days()[i + 1];
@@ -869,7 +873,7 @@ function renderHoje() {
   }
   h += `<div class="sec"><h3>Linha do tempo</h3><button class="link" data-act="addstop" data-id="${esc(id)}">${ico('plus', 'sm')}Ponto</button></div><ol class="tl" style="--c:${c}">`;
   const firstLL = list.find(hasLL), lastLL = [...list].reverse().find(hasLL);
-  if ((sc.leaveStay || stay) && firstLL) h += `<li class="hrow"><time${sc.leave != null ? ' class="est"' : ''}>${sc.leave != null ? hm(sc.leave) : 'Saída'}</time><button class="dot hdot" data-act="stay" data-id="${esc((sc.leaveStay || stay).id)}" aria-label="Hospedagem">${ico('home', 'sm')}</button><button class="tb" data-act="stay" data-id="${esc((sc.leaveStay || stay).id)}"><b>${esc((sc.leaveStay || stay).name)}</b><small>${sc.leave != null ? `Sair às <b>${hm(sc.leave)}</b> para chegar ${hm(sc.by[list[0].id].arr)} no ponto 1` : 'Hospedagem'}</small></button></li><li class="leg"><span></span><i></i><a class="legl" href="${gmLeg(sc.leaveStay || stay, firstLL, id)}" target="_blank" rel="noopener"><b>${ico('home', 'sm')} → ${list.indexOf(firstLL) + 1}</b><span>${sc.leaveLeg ? legTxt(sc.leaveLeg, id) : esc(firstLL.name)}</span><em>${ico('nav', 'sm')}Maps</em></a></li>`;
+  if ((sc.leaveStay || stay) && firstLL && !sc.arrive) h += `<li class="hrow"><time${sc.leave != null ? ' class="est"' : ''}>${sc.leave != null ? hm(sc.leave) : 'Saída'}</time><button class="dot hdot" data-act="stay" data-id="${esc((sc.leaveStay || stay).id)}" aria-label="Hospedagem">${ico('home', 'sm')}</button><button class="tb" data-act="stay" data-id="${esc((sc.leaveStay || stay).id)}"><b>${esc((sc.leaveStay || stay).name)}</b><small>${sc.leave != null ? `Sair às <b>${hm(sc.leave)}</b> para chegar ${hm(sc.by[list[0].id].arr)} no ponto 1` : 'Hospedagem'}</small></button></li><li class="leg"><span></span><i></i><a class="legl" href="${gmLeg(sc.leaveStay || stay, firstLL, id)}" target="_blank" rel="noopener"><b>${ico('home', 'sm')} → ${list.indexOf(firstLL) + 1}</b><span>${sc.leaveLeg ? legTxt(sc.leaveLeg, id) : esc(firstLL.name)}</span><em>${ico('nav', 'sm')}Maps</em></a></li>`;
   list.forEach((s, j) => {
     if (j) { const lk = legLink(s, j, legs); if (lk) h += `<li class="leg"><span></span><i></i>${lk}</li>`; }
     const P = sc.by[s.id];
@@ -891,7 +895,7 @@ function renderRoteiro() {
   h += ds.map(d => {
     const i = dayIdx(d.id), c = dcol(d.id), list = stopsOf(d.id), legs = legsOf(d.id), m = modeOf(d.id), url = gmDay(list);
     const sc = schedule(d.id), wxc = wxChip(d.id, false);
-    return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}</small>${list.length ? `<small class="dsum">${sc.leave != null ? 'Sai ' + hm(sc.leave) + ' da hospedagem' : hm(sc.start)} → ${sc.back != null ? 'volta ' + hm(sc.back) : hm(sc.end) + (stayFor(d.id) && !returnsHome(d.id) ? ' (sem volta)' : '')} · ${fmtDur(sc.visit)} nos lugares${sc.travel ? ' · ' + fmtDur(sc.travel) + ' de deslocamento' + (modeOf(d.id) === 'car' ? ' (com espera)' : modeOf(d.id) === 'bike' ? ' (com estações)' : '') : ''}</small>` : ''}${wxc ? `<div class="dayline" style="margin:6px 0 0">${wxc}</div>` : (wxChip(d.id, true) ? `<div class="dayline" style="margin:6px 0 0">${wxChip(d.id, true)}</div>` : '')}</div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
+    return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}</small>${list.length ? `<small class="dsum">${sc.leave != null ? 'Sai ' + hm(sc.leave) + ' da hospedagem' : sc.arrive ? 'Chega ' + hm(sc.start) + ' em ' + esc(sc.arrive.name) : hm(sc.start)} → ${sc.back != null ? 'volta ' + hm(sc.back) : hm(sc.end) + (stayFor(d.id) && !returnsHome(d.id) ? ' (sem volta)' : '')} · ${fmtDur(sc.visit)} nos lugares${sc.travel ? ' · ' + fmtDur(sc.travel) + ' de deslocamento' + (modeOf(d.id) === 'car' ? ' (com espera)' : modeOf(d.id) === 'bike' ? ' (com estações)' : '') : ''}</small>` : ''}${wxc ? `<div class="dayline" style="margin:6px 0 0">${wxc}</div>` : (wxChip(d.id, true) ? `<div class="dayline" style="margin:6px 0 0">${wxChip(d.id, true)}</div>` : '')}</div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
     <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${s.time ? esc(s.time) : '≈ ' + hm(sc.by[s.id].arr)} · ${sc.by[s.id].auto ? '≈ ' : ''}${fmtDur(sc.by[s.id].dur)} no local${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small>${sc.by[s.id].hw && sc.by[s.id].hw.lvl !== 'ok' ? urgPill(sc.by[s.id].hw) : sc.by[s.id].hw ? `<small class="hrs">${esc(sc.by[s.id].hw.msg)}</small>` : ''}${sc.by[s.id].late ? `<small class="late">Chega ${fmtDur(sc.by[s.id].late)} depois do horário marcado</small>` : ''}${tkBadge(s)}</button>${wkImg(s, 'sth')}<span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span>${j && legLink(s, j, legs) ? legModeSel(s, legs, j + 1) : ''}</li>`).join('')}</ol>
     ${dayAlerts(d.id) ? `<div style="padding:4px 14px 0">${dayAlerts(d.id)}</div>` : ''}${rainAlert(d.id) ? `<div style="padding:0 14px">${rainAlert(d.id)}</div>` : ''}<div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
   }).join('');
@@ -956,9 +960,9 @@ function renderStopCard(id) {
   return `<div class="shead"><button class="btn line ic sm" data-act="back" aria-label="Voltar">${ico('back', 'sm')}</button><div style="flex:1"><div class="eyebrow" style="color:${c}">Dia ${di + 1} · Parada ${n}${s.time ? ' · ' + esc(s.time) : ''}</div><h2>${esc(s.name)}</h2></div></div>
   ${wikiBlock(s)}
   <div class="meta" style="margin:-6px 0 12px"><span>${ico(pinIcon(s), 'sm')}${esc(CATS[s.cat]?.[0] || '')}</span>${lg ? `<span>${legTxt(lg, s.day)} da parada anterior</span>` : ''}${away != null ? `<span>${ico('locate', 'sm')}a ${fmtKm(away)} de você</span>` : ''}${isDone(s.id) ? `<span style="color:var(--ok)">${ico('check', 'sm')}Visitado</span>` : ''}</div>
-  ${(() => { if (isDone(s.id) || !U.pos || !hasLL(s)) return ''; const L = liveLeg(s, s.day); if (!L || L[1] > 150000) return ''; return `<div class="live sm"><span class="lpulse"></span><div class="lt"><small>Saindo agora de onde você está</small><div class="lrow"><b>${hm(nowMin() + Math.round(L[0] / 60))}</b><em class="ok">chegada</em></div><span class="ls">${legTxt(L)}${L[2] ? '' : ' · estimado'}</span></div></div>`; })()}
-  <div class="plan"><div><small>Chegada prevista</small><b>${hm(P.arr)}</b></div><div><small>Tempo no local</small><b>${P.auto ? '≈ ' : ''}${fmtDur(P.dur)}</b></div><div><small>Saída</small><b>${hm(P.dep)}</b></div></div>
-  ${hoursBlock(s, P)}
+  ${(() => { if (isDone(s.id) || !U.pos || !hasLL(s) || isArr(s)) return ''; const L = liveLeg(s, s.day); if (!L || L[1] > 150000) return ''; return `<div class="live sm"><span class="lpulse"></span><div class="lt"><small>Saindo agora de onde você está</small><div class="lrow"><b>${hm(nowMin() + Math.round(L[0] / 60))}</b><em class="ok">chegada</em></div><span class="ls">${legTxt(L)}${L[2] ? '' : ' · estimado'}</span></div></div>`; })()}
+  <div class="plan"><div><small>Chegada prevista</small><b>${hm(P.arr)}</b></div><div><small>${isArr(s) ? 'Desembarque' : 'Tempo no local'}</small><b>${P.auto ? '≈ ' : ''}${fmtDur(P.dur)}</b></div><div><small>Saída</small><b>${hm(P.dep)}</b></div></div>
+  ${isArr(s) ? `<div class="banner">${ico('flag', 'sm')}<span><b>Local de chegada na cidade.</b> O dia ${di + 1} começa aqui, sem trajeto antes: os horários seguintes contam a partir da chegada.</span></div>` : hoursBlock(s, P)}
   ${P.late ? `<p class="tiny" style="margin:-4px 0 10px;color:var(--acc)">Pelo plano, você chega ${fmtDur(P.late)} depois do horário marcado (${esc(s.time)}).</p>` : ''}${P.auto ? `<p class="tiny mut" style="margin:-4px 0 10px">Tempo estimado pelo tipo de lugar. Ajuste em Editar se quiser.</p>` : ''}
   ${s.tk === 'buy' ? `<div class="tkrow">${ico('ticket', 'sm')}<span><b>Ingresso: falta comprar</b></span>${safeUrl(s.tkurl) ? `<a class="btn pri sm" href="${esc(safeUrl(s.tkurl))}" target="_blank" rel="noopener">Comprar</a>` : ''}<button class="btn tonal sm" data-act="tkok" data-id="${esc(s.id)}">Já comprei</button></div>`
     : s.tk === 'ok' ? `<div class="tkrow ok">${ico('ticket', 'sm')}<span><b>Ingresso comprado</b>${s.tkcode ? `<small>${esc(s.tkcode)}</small>` : ''}</span></div>`
@@ -967,7 +971,7 @@ function renderStopCard(id) {
   ${(() => { if (!hasLL(s)) return `<div class="btns fill" style="margin-bottom:10px"><button class="btn pri" data-act="edit" data-id="${esc(s.id)}">${ico('pin')}Definir local no mapa</button></div>`;
     const nt = nextOf(s), hl = homeLink(s, s.day, n);
     const pv = prevOf(s), from = U.pos && !isDone(s.id) && hav(U.pos, s) < 40 ? [U.pos, 'Saindo de onde você está'] : pv ? [pv[0], `Do ponto ${pv[1]} (${pv[0].name})`] : stayFor(s.day) ? [stayFor(s.day), 'Da hospedagem'] : null;
-    return `<div class="eyebrow" style="margin:0 0 8px">Como chegar ao ponto ${n}</div>${from ? bikeCompareBox(from[0], s, from[1]) : ''}${routeButtons(s, n, c)}
+    return `${isArr(s) ? '' : `<div class="eyebrow" style="margin:0 0 8px">Como chegar ao ponto ${n}</div>${from ? bikeCompareBox(from[0], s, from[1]) : ''}${routeButtons(s, n, c)}`}
     ${nt || hl ? `<div class="eyebrow" style="margin:14px 0 8px">Saindo daqui</div><div class="stack8">${nt ? `<a class="legl" href="${gmLeg(s, nt[0])}" target="_blank" rel="noopener"><b>${n} → ${nt[1]}</b><span>${esc(nt[0].name)}</span><em>${ico('nav', 'sm')}Maps</em></a>` : ''}${hl}</div>` : ''}<div style="height:12px"></div>`; })()}
   <div class="btns fill"><button class="btn tonal" data-act="toggle" data-id="${esc(s.id)}">${ico('check')}${isDone(s.id) ? 'Desmarcar visita' : 'Já visitei'}</button><button class="btn line" data-act="edit" data-id="${esc(s.id)}">${ico('edit')}Editar</button></div>`;
 }
@@ -1021,13 +1025,14 @@ function editStop(s) {
   modal(`<h2>${isNew ? 'Novo ponto' : 'Editar ponto'}</h2><form id="fStop">
   <div class="f">Onde fica?<div class="acw">${ico('search', 'sm')}<input id="locq" class="acq" data-k="stop" type="search" autocomplete="off" enterkeyhint="search" placeholder="${hasLL(draft) ? 'Buscar outro local' : 'Ex.: AquaRio, Praia de Botafogo 300'}" aria-label="Buscar o local pelo nome ou endereço"></div><div class="ac" id="ac" hidden></div></div>
   ${previewBox(draft)}<div class="locrow"><span style="color:${hasLL(draft) ? 'var(--ok)' : 'var(--mut)'}">${ico(hasLL(draft) ? 'check' : 'pin')}</span><span class="tx"><b>${hasLL(draft) ? 'Local encontrado' : 'Digite o nome acima'}</b><span class="mut">${hasLL(draft) ? esc(draft.addr || `${draft.lat.toFixed(5)}, ${draft.lng.toFixed(5)}`) : 'O app acha o local sozinho. Se preferir, marque no mapa.'}</span></span><button type="button" class="btn line sm" data-act="pick">${hasLL(draft) ? 'Ajustar' : 'No mapa'}</button></div>
+  <label class="arrchk"><input type="checkbox" name="arr" ${isArr(draft) ? 'checked' : ''}><span>${ico('flag', 'sm')}<b>Local de chegada na cidade</b><small>Rodoviária, aeroporto… Vira o 1º ponto do dia e não conta trajeto antes dele</small></span></label>
   <label class="f">Nome no roteiro<input name="sname" required maxlength="80" value="${esc(draft.name || '')}" placeholder="Preenchido ao escolher o local; pode mudar"></label>
   ${(() => { const l = stopsOf(draft.day), idx = l.findIndex(x => x.id === draft.id), tot = idx >= 0 ? l.length : l.length + 1, cur = draft._pos || (idx >= 0 ? idx + 1 : tot);
     return `<div class="g3"><label class="f">Dia<select name="day">${days().map((x, i) => `<option value="${esc(x.id)}" ${x.id === draft.day ? 'selected' : ''}>Dia ${i + 1}</option>`).join('')}</select></label><label class="f">Ordem<select name="pos">${Array.from({ length: tot }, (_, k) => `<option value="${k + 1}" ${k + 1 === cur ? 'selected' : ''}>${k + 1}º</option>`).join('')}</select></label><label class="f">Horário<input type="time" name="time" value="${esc(draft.time || '')}"></label></div>`; })()}
   <div class="g2"><label class="f">Tempo no local<select name="dur">${[0, 15, 30, 45, 60, 90, 120, 150, 180, 240, 300, 360].map(v => `<option value="${v}" ${(+draft.dur || 0) === v ? 'selected' : ''}>${v ? fmtDur(v) : `Auto · ≈ ${fmtDur(estDur(draft))}`}</option>`).join('')}</select></label>
   <label class="f">Ingresso<select name="tk"><option value="">${paidHint(draft) ? 'Costuma precisar' : 'Não sei'}</option>${Object.entries(TK).map(([k, v]) => `<option value="${k}" ${draft.tk === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
   ${draft.tk === 'buy' || draft.tk === 'ok' ? `<div class="g2"><label class="f">Link para comprar<input name="tkurl" inputmode="url" maxlength="300" value="${esc(draft.tkurl || '')}" placeholder="https://..."></label><label class="f">Código / observação<input name="tkcode" maxlength="80" value="${esc(draft.tkcode || '')}" placeholder="Ex.: reserva 4821, 10h"></label></div>` : ''}
-  <label class="f">Tipo<select name="cat">${Object.entries(CATS).map(([k, v]) => `<option value="${k}" ${k === (draft.cat || 'turismo') ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
+  <label class="f">Tipo<select name="cat">${Object.entries(CATS).filter(([k]) => k !== 'chegada').map(([k, v]) => `<option value="${k}" ${k === (isArr(draft) ? 'transp' : draft.cat || 'turismo') ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
   <label class="f">Anotações<textarea name="note" maxlength="500" placeholder="Ingresso, horário de funcionamento, dica…">${esc(draft.note || '')}</textarea></label>
   <div class="btns fill">${isNew ? '' : `<button type="button" class="btn line" data-act="delstop" data-id="${esc(draft.id)}">${ico('trash', 'sm')}Excluir</button>`}<button class="btn pri">Salvar</button></div></form>`);
   mountPreview(draft);
@@ -1036,7 +1041,7 @@ function editStop(s) {
 }
 const readExtra = f => { if (f.open) { draft.open = f.open.value; draft.close = f.close.value; draft.last = f.last.value; draft.offd = [...f.querySelectorAll('[name=offd]:checked')].map(x => +x.value); }
   draft.dur = +f.dur.value || 0; draft.tk = f.tk.value || ''; if (f.tkurl) draft.tkurl = f.tkurl.value.trim(); if (f.tkcode) draft.tkcode = f.tkcode.value.trim(); };
-function readStop() { const f = $('#fStop'); if (!f) return; readExtra(f); draft.name = f.sname.value.trim(); draft._pos = +f.pos.value || 0; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
+function readStop() { const f = $('#fStop'); if (!f) return; readExtra(f); draft.name = f.sname.value.trim(); draft._pos = +f.pos.value || 0; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.arr && f.arr.checked ? 'chegada' : f.cat.value; draft.note = f.note.value.trim(); }
 function newStop(day, extra = {}) { const l = stopsOf(day); return { id: uid(), day, order: l.length ? Math.max(...l.map(s => s.order || 0)) + 1 : 0, name: '', cat: 'turismo', time: '', note: '', ...extra }; }
 // mini mapa com balão para conferir (e ajustar arrastando) o local escolhido
 let prevMap = null;
@@ -1159,6 +1164,7 @@ function tripText(o = {}) {
     L.push('', `DIA ${i + 1} – ${d.date ? cap(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' })) : 'sem data'}${d.title ? ' – ' + d.title : ''}`);
     const l = stopsOf(d.id), scx = schedule(d.id);
     if (!l.length) L.push('(nenhum ponto ainda)');
+    else if (scx.arrive) L.push(`Chegada na cidade: ${scx.arrive.name}, ~${hm(scx.start)}`);
     else if (scx.leave != null) L.push(`Saída da hospedagem: ~${hm(scx.leave)}`);
     l.forEach((s, j) => {
       L.push(`${j + 1}. ${s.time ? s.time + ' – ' : ''}${s.name} (${CATS[s.cat]?.[0] || 'Outro'}, ~${fmtDur(durOf(s))} no local)${s.tk === 'buy' ? ' [ingresso: falta comprar]' : s.tk === 'ok' ? ' [ingresso comprado]' : ''}${(() => { const h = hoursOf(s); return !h ? '' : h.closed ? ' [fechado neste dia]' : h.close ? ` [aberto ${h.open || '?'}–${h.close}${h.last ? ', última entrada ' + h.last : ''}]` : ''; })()}${o.addr && s.addr ? ' – ' + s.addr.replace(/ · /g, ', ') : ''}`);
@@ -1278,7 +1284,7 @@ document.addEventListener('click', async e => {
     case 'addstop': editStop(newStop(id || curDay())); break;
     case 'addplace': { const p = U.place; const s = newStop(curDay(), { name: p.name, lat: +p.lat.toFixed(6), lng: +p.lng.toFixed(6), cat: p.cat || 'outro', addr: p.sub || '' });
       if (b.dataset.other) { editStop(s); } else { upsert('stops', s); closePlaceSilent(); U.sel = s.id; commit(); setSnap('half'); toast(`Adicionado ao Dia ${dayIdx(s.day) + 1}`); } break; }
-    case 'up': case 'down': { const s = D.stops.find(x => x.id === id); if (!s) break; const l = stopsOf(s.day), i = l.indexOf(s), j = a === 'up' ? i - 1 : i + 1; if (j < 0 || j >= l.length) break;
+    case 'up': case 'down': { const s = D.stops.find(x => x.id === id); if (!s) break; const l = stopsOf(s.day), i = l.indexOf(s), j = a === 'up' ? i - 1 : i + 1; if (j < 0 || j >= l.length) break; if (isArr(l[Math.min(i, j)])) { toast('O local de chegada fica sempre como 1º ponto do dia'); break; }
       l.forEach((x, k) => x.order = k); [l[i].order, l[j].order] = [j, i]; touch(l[i]); touch(l[j]); commit(); break; }
     case 'mode': if (D.trip.mode !== b.dataset.m) { D.trip.mode = b.dataset.m; touch(D.trip); commit(); toast(b.dataset.m === 'car' ? `Carro/Uber: tempos com trânsito + ${carWait()} min de espera` : b.dataset.m === 'bike' ? 'Bike: tempo pedalando + caminhada até as estações' : 'Trajetos a pé'); if (b.dataset.m === 'bike' && !BK.st.length) loadBikes(true); } break;
     case 'pick': startPick(); break;
@@ -1334,7 +1340,7 @@ document.addEventListener('click', async e => {
     case 'mclose': mclose(); break;
   }
 });
-function readStopKeep() { const f = $('#fStop'); if (!f) return; readExtra(f); const nm = f.sname.value.trim(); if (nm) draft.name = nm; draft._pos = +f.pos.value || 0; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.cat.value; draft.note = f.note.value.trim(); }
+function readStopKeep() { const f = $('#fStop'); if (!f) return; readExtra(f); const nm = f.sname.value.trim(); if (nm) draft.name = nm; draft._pos = +f.pos.value || 0; draft.day = f.day.value; draft.time = f.time.value; draft.cat = f.arr && f.arr.checked ? 'chegada' : f.cat.value; draft.note = f.note.value.trim(); }
 function openStop(id) { const s = D.stops.find(x => x.id === id); if (!s) return; queueOH([s], true); queueWiki([s], true); closePlaceSilent(); U.stay = null; U.sel = id; if (U.view !== 'all' && s.day !== curDay()) U.view = s.day; render(); if (U.snap === 'full') setSnap('half'); else if (U.snap === 'peek') setSnap('half'); if (hasLL(s)) flyTo(s.lng, s.lat, 14); }
 document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target, fid = f.getAttribute('id');
@@ -1348,9 +1354,10 @@ document.addEventListener('submit', e => {
     if (s.tkurl && !safeUrl(s.tkurl)) { if (/^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(s.tkurl)) s.tkurl = 'https://' + s.tkurl; if (!safeUrl(s.tkurl)) { toast('O link do ingresso precisa começar com https://'); return; } }
     for (const k of ['open', 'close', 'last']) if (!s[k]) delete s[k]; if (!s.offd || !s.offd.length) delete s.offd;
     if (!s.dur) delete s.dur; if (!s.tk) { delete s.tk; delete s.tkurl; delete s.tkcode; } else if (s.tk === 'no') { delete s.tkurl; delete s.tkcode; }
-    const others = stopsOf(s.day).filter(x => x.id !== s.id), at = Math.max(1, Math.min(others.length + 1, pos || others.length + 1));
+    let others = stopsOf(s.day).filter(x => x.id !== s.id), at = Math.max(1, Math.min(others.length + 1, pos || others.length + 1));
+    if (isArr(s)) { at = 1; const old = others.filter(isArr); old.forEach(x => { x.cat = 'transp'; touch(x); }); if (old.length) toast('Só um local de chegada por dia: o anterior virou Transporte'); }
     others.splice(at - 1, 0, s); others.forEach((x, k) => { if (x === s) s.order = k; else if (x.order !== k) { x.order = k; touch(x); } });
-    upsert('stops', s); mclose(); commit(); toast(hasLL(s) ? 'Ponto salvo' : 'Ponto salvo. Falta escolher o local no mapa.'); return; }
+    upsert('stops', s); mclose(); commit(); toast(isArr(s) ? 'Local de chegada salvo: o dia começa aqui' : hasLL(s) ? 'Ponto salvo' : 'Ponto salvo. Falta escolher o local no mapa.'); return; }
   if (fid === 'fExp') { const amount = money(f.amount.value); if (!(amount > 0)) { toast('Informe um valor'); return; } const old = D.exps.find(y => y.id === f.xid.value);
     upsert('exps', { id: f.xid.value, desc: f.desc.value.trim(), amount, cat: f.cat.value, payer: +f.payer.value, split: f.split.value, day: f.day.value, at: old?.at || Date.now() }); mclose(); commit(); toast('Gasto salvo'); return; }
   if (fid === 'fStay') { readStayKeep(); if (!hasLL(draftStay)) { toast('Busque o endereço da hospedagem'); return; } if (!draftStay.name) { toast('Dê um nome'); return; }

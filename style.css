@@ -395,3 +395,8 @@ h1,h2,h3,.num{font-family:var(--head);margin:0;letter-spacing:-.01em;line-height
 .lms.in{margin:2px 0 6px 40px;padding:8px 10px;border-radius:12px;background:color-mix(in srgb,var(--c) 6%,#fff);border:1px solid color-mix(in srgb,var(--c) 18%,var(--line));flex-basis:calc(100% - 40px)}
 .lms.in span{flex-basis:100%;margin:0 0 4px}
 .lms.in button{height:28px;padding:0 9px}
+.arrchk{display:flex;align-items:flex-start;gap:10px;margin:0 0 14px;padding:11px 12px;border-radius:14px;border:1px solid var(--line);background:var(--surface);cursor:pointer}
+.arrchk input{width:20px;height:20px;margin:2px 0 0;accent-color:var(--pri);flex:none}
+.arrchk span{display:grid;grid-template-columns:auto 1fr;column-gap:6px;align-items:center}
+.arrchk b{font-size:14px}.arrchk small{grid-column:1/-1;color:var(--mut);font-size:12.5px;line-height:1.35;margin-top:2px}
+.arrchk:has(input:checked){border-color:var(--pri);background:#eef4ff}
