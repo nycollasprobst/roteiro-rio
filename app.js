@@ -246,7 +246,23 @@ function schedule(dayId) {
     t = arr + dur; travel += mv; visit += dur;
   });
   const first = l[0] && out[l[0].id], last = l.length && out[l[l.length - 1].id];
-  return { by: out, start: first ? first.arr : null, end: last ? last.dep : null, travel, visit };
+  const res = { by: out, start: first ? first.arr : null, end: last ? last.dep : null, travel, visit, leave: null, back: null, leaveLeg: null, backLeg: null };
+  // saída da hospedagem de manhã e volta no fim do dia (menos no último dia, a não ser que você mude)
+  const stay = stayFor(dayId), fLL = l.find(hasLL), lLL = [...l].reverse().find(hasLL);
+  // no dia de trocar de hospedagem, sai da anterior e volta para a nova
+  const pi = dayIdx(dayId), prev = pi > 0 ? stayFor(days()[pi - 1].id) : null, from = prev && stay && prev.id !== stay.id ? prev : stay;
+  res.leaveStay = from;
+  if (from && fLL && first) { res.leaveLeg = legBetween(from, fLL, dayId); res.leave = first.arr - Math.round(res.leaveLeg[0] / 60); res.travel += Math.round(res.leaveLeg[0] / 60); }
+  if (stay && lLL && last && returnsHome(dayId)) { res.backLeg = legBetween(lLL, stay, dayId); res.back = last.dep + Math.round(res.backLeg[0] / 60); res.travel += Math.round(res.backLeg[0] / 60); }
+  return res;
+}
+// volta para a hospedagem? padrão: sim, menos no último dia da viagem
+const returnsHome = dayId => { const d = dayOf(dayId); if (d && typeof d.ret === 'boolean') return d.ret; return dayIdx(dayId) < days().length - 1; };
+// trecho entre a hospedagem e um ponto (mesmo critério de tempo dos outros trechos)
+function legBetween(a, b, dayId) {
+  const km = hav(a, b) * 1.3, m = km * 1000;
+  if (modeOf(dayId) === 'car' || m > 8000) return carLeg(km / (km > 40 ? 80 : 38) * 3600, m, false);
+  const sec = km / 4.5 * 3600; return [sec, m, false, 'foot', sec, 0];
 }
 const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 
@@ -323,8 +339,8 @@ function routeButtons(s, n, c) {
   <div class="btns alt" style="margin-bottom:10px">${uberBtn(s, `Uber até o ponto ${n}`)}${btn99(s)}<a class="btn line sm" href="${wazeTo(s)}" target="_blank" rel="noopener">Waze</a></div>`;
 }
 // trecho até a hospedagem (marca que você foi para lá)
-function homeLink(from, day, label) { const h = stayFor(day); if (!h || !from || !hasLL(from)) return '';
-  return `<a class="legl" href="${gmLeg(from, h, day)}" data-at="home" target="_blank" rel="noopener"><b>${label} → ${ico('home', 'sm')}</b><span>${esc(h.name)}</span><em>${ico('nav', 'sm')}Maps</em></a>`; }
+function homeLink(from, day, label, lg) { const h = stayFor(day); if (!h || !from || !hasLL(from)) return '';
+  return `<a class="legl" href="${gmLeg(from, h, day)}" data-at="home" target="_blank" rel="noopener"><b>${label} → ${ico('home', 'sm')}</b><span>${lg ? legTxt(lg, day) : esc(h.name)}</span><em>${ico('nav', 'sm')}Maps</em></a>`; }
 function legLink(s, j, legs, cls = 'legl') {
   const p = prevOf(s); if (!p || !hasLL(s)) return '';
   return `<a class="${cls}" href="${gmLeg(p[0], s)}" target="_blank" rel="noopener" aria-label="Trajeto do ponto ${p[1]} ao ${j + 1} no Google Maps"><b>${p[1]} → ${j + 1}</b>${legs[s.id] ? `<span>${legTxt(legs[s.id], s.day)}</span>` : ''}<em>${ico('nav', 'sm')}Maps</em></a>`;
@@ -606,7 +622,7 @@ function renderHoje() {
   const spent = D.exps.filter(x => x.day === id).reduce((a, x) => a + num(x.amount), 0);
   const sc = schedule(id), tks = pendingTk();
   let h = `<div class="shead"><div><div class="eyebrow">Dia ${i + 1} · ${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</div><h2>${esc(d.title || 'Roteiro do dia')}</h2></div><div class="ring" style="--p:${list.length ? done / list.length * 100 : 0};--c:${c}"><span>${done}/${list.length}</span></div></div>`;
-  const wxc = wxChip(id, true); if (wxc || sc.start != null) h += `<div class="dayline">${wxc}${sc.start != null && list.length ? `<span class="wx">${ico('today', 'sm')}${hm(sc.start)} → ${hm(sc.end)}</span>` : ''}</div>`;
+  const wxc = wxChip(id, true); if (wxc || sc.start != null) h += `<div class="dayline">${wxc}${sc.start != null && list.length ? `<span class="wx">${ico('today', 'sm')}${sc.leave != null ? 'Sai ' + hm(sc.leave) : hm(sc.start)} → ${sc.back != null ? 'volta ' + hm(sc.back) : hm(sc.end)}</span>` : ''}</div>`;
   h += rainAlert(id);
   h += dayAlerts(id);
   if (tks.length) h += `<button class="tkbar" data-act="tickets"><span>${ico('ticket', 'sm')}</span><b>${tks.length === 1 ? 'Falta 1 ingresso para comprar' : `Faltam ${tks.length} ingressos para comprar`}</b>${ico('chev', 'sm')}</button>`;
@@ -630,13 +646,14 @@ function renderHoje() {
   }
   h += `<div class="sec"><h3>Linha do tempo</h3><button class="link" data-act="addstop" data-id="${esc(id)}">${ico('plus', 'sm')}Ponto</button></div><ol class="tl" style="--c:${c}">`;
   const firstLL = list.find(hasLL), lastLL = [...list].reverse().find(hasLL);
-  if (stay && firstLL) h += `<li class="hrow"><time>Saída</time><button class="dot hdot" data-act="stay" data-id="${esc(stay.id)}" aria-label="Hospedagem">${ico('home', 'sm')}</button><button class="tb" data-act="stay" data-id="${esc(stay.id)}"><b>${esc(stay.name)}</b><small>Hospedagem</small></button></li><li class="leg"><span></span><i></i><a class="legl" href="${gmLeg(stay, firstLL, id)}" target="_blank" rel="noopener"><b>${ico('home', 'sm')} → ${list.indexOf(firstLL) + 1}</b><span>${esc(firstLL.name)}</span><em>${ico('nav', 'sm')}Maps</em></a></li>`;
+  if ((sc.leaveStay || stay) && firstLL) h += `<li class="hrow"><time${sc.leave != null ? ' class="est"' : ''}>${sc.leave != null ? hm(sc.leave) : 'Saída'}</time><button class="dot hdot" data-act="stay" data-id="${esc((sc.leaveStay || stay).id)}" aria-label="Hospedagem">${ico('home', 'sm')}</button><button class="tb" data-act="stay" data-id="${esc((sc.leaveStay || stay).id)}"><b>${esc((sc.leaveStay || stay).name)}</b><small>${sc.leave != null ? `Sair às <b>${hm(sc.leave)}</b> para chegar ${hm(sc.by[list[0].id].arr)} no ponto 1` : 'Hospedagem'}</small></button></li><li class="leg"><span></span><i></i><a class="legl" href="${gmLeg(sc.leaveStay || stay, firstLL, id)}" target="_blank" rel="noopener"><b>${ico('home', 'sm')} → ${list.indexOf(firstLL) + 1}</b><span>${sc.leaveLeg ? legTxt(sc.leaveLeg, id) : esc(firstLL.name)}</span><em>${ico('nav', 'sm')}Maps</em></a></li>`;
   list.forEach((s, j) => {
     if (j) { const lk = legLink(s, j, legs); if (lk) h += `<li class="leg"><span></span><i></i>${lk}</li>`; }
     const P = sc.by[s.id];
     h += `<li class="${isDone(s.id) ? 'done' : ''}${s === nx ? ' now' : ''}"><time${s.time ? '' : ' class="est" title="horário previsto"'}>${esc(s.time || hm(P.arr))}</time><button class="dot" data-act="toggle" data-id="${esc(s.id)}" aria-label="${isDone(s.id) ? 'Desmarcar' : 'Marcar visitado'}: ${esc(s.name)}">${isDone(s.id) ? ico('check', 'sm') : j + 1}</button><button class="tb" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${hm(P.arr)}–${hm(P.dep)} · ${P.auto ? '≈ ' : ''}${fmtDur(P.dur)} no local${hasLL(s) ? '' : ' · <span style="color:var(--acc)">sem local</span>'}</small>${P.hw && P.hw.lvl !== 'ok' ? urgPill(P.hw) : ''}${P.late ? `<small class="late">Chega ${fmtDur(P.late)} depois do horário marcado</small>` : P.wait >= 30 ? `<small class="free">${fmtDur(P.wait)} livres antes</small>` : ''}${P.hw && P.hw.lvl === 'ok' ? `<small class="hrs">${ico('check', 'sm')}${esc(P.hw.msg)}</small>` : ''}${tkBadge(s)}</button></li>`;
   });
-  if (stay && lastLL) h += `<li class="leg"><span></span><i></i>${homeLink(lastLL, id, list.indexOf(lastLL) + 1)}</li><li class="hrow"><time>Volta</time><button class="dot hdot" data-act="stay" data-id="${esc(stay.id)}" aria-label="Hospedagem">${ico('home', 'sm')}</button><button class="tb" data-act="stay" data-id="${esc(stay.id)}"><b>${esc(stay.name)}</b><small>Fim do dia</small></button></li>`;
+  if (stay && lastLL && sc.back != null) h += `<li class="leg"><span></span><i></i>${homeLink(lastLL, id, list.indexOf(lastLL) + 1, sc.backLeg)}</li><li class="hrow"><time class="est">${hm(sc.back)}</time><button class="dot hdot" data-act="stay" data-id="${esc(stay.id)}" aria-label="Hospedagem">${ico('home', 'sm')}</button><button class="tb" data-act="stay" data-id="${esc(stay.id)}"><b>${esc(stay.name)}</b><small>Chegada prevista na hospedagem: <b>${hm(sc.back)}</b>${sc.back >= 1440 ? ' (depois da meia-noite)' : ''}</small></button></li>`;
+  else if (stay && lastLL) h += `<li class="leg"><span></span><i></i>${homeLink(lastLL, id, list.indexOf(lastLL) + 1)}</li><li class="hrow"><time>Fim</time><button class="dot hdot" data-act="editday" data-id="${esc(id)}" aria-label="Editar dia">${ico('home', 'sm')}</button><button class="tb" data-act="editday" data-id="${esc(id)}"><b>Sem volta à hospedagem</b><small>Último dia da viagem · toque para mudar</small></button></li>`;
   h += `</ol>`;
   const url = gmDay(list.filter(s => !isDone(s.id)), true);
   h += `<div class="btns fill" style="margin-top:16px">${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Rota do restante</a>` : ''}<button class="btn line sm" data-act="addexp" data-id="${esc(id)}">${ico('wallet', 'sm')}Gasto · ${brl(spent)}</button></div>`;
@@ -651,7 +668,7 @@ function renderRoteiro() {
   h += ds.map(d => {
     const i = dayIdx(d.id), c = dcol(d.id), list = stopsOf(d.id), legs = legsOf(d.id), m = modeOf(d.id), url = gmDay(list);
     const sc = schedule(d.id), wxc = wxChip(d.id, false);
-    return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}</small>${list.length ? `<small class="dsum">${hm(sc.start)} → ${hm(sc.end)} · ${fmtDur(sc.visit)} nos lugares${sc.travel ? ' · ' + fmtDur(sc.travel) + ' de deslocamento' + (modeOf(d.id) === 'car' ? ' (com espera)' : '') : ''}</small>` : ''}${wxc ? `<div class="dayline" style="margin:6px 0 0">${wxc}</div>` : (wxChip(d.id, true) ? `<div class="dayline" style="margin:6px 0 0">${wxChip(d.id, true)}</div>` : '')}</div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
+    return `<section class="day" style="--c:${c}"><div class="dhead"><span class="dnum"><b>${i + 1}</b>dia</span><div><h3>${esc(d.title || fmtDay(d.date))}</h3><small>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'short' }))}</small>${list.length ? `<small class="dsum">${sc.leave != null ? 'Sai ' + hm(sc.leave) + ' da hospedagem' : hm(sc.start)} → ${sc.back != null ? 'volta ' + hm(sc.back) : hm(sc.end) + (stayFor(d.id) && !returnsHome(d.id) ? ' (sem volta)' : '')} · ${fmtDur(sc.visit)} nos lugares${sc.travel ? ' · ' + fmtDur(sc.travel) + ' de deslocamento' + (modeOf(d.id) === 'car' ? ' (com espera)' : '') : ''}</small>` : ''}${wxc ? `<div class="dayline" style="margin:6px 0 0">${wxc}</div>` : (wxChip(d.id, true) ? `<div class="dayline" style="margin:6px 0 0">${wxChip(d.id, true)}</div>` : '')}</div><button class="btn line ic sm" data-act="editday" data-id="${esc(d.id)}" aria-label="Editar dia ${i + 1}">${ico('edit', 'sm')}</button></div>
     <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${s.time ? esc(s.time) : '≈ ' + hm(sc.by[s.id].arr)} · ${sc.by[s.id].auto ? '≈ ' : ''}${fmtDur(sc.by[s.id].dur)} no local${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small>${sc.by[s.id].hw && sc.by[s.id].hw.lvl !== 'ok' ? urgPill(sc.by[s.id].hw) : sc.by[s.id].hw ? `<small class="hrs">${esc(sc.by[s.id].hw.msg)}</small>` : ''}${sc.by[s.id].late ? `<small class="late">Chega ${fmtDur(sc.by[s.id].late)} depois do horário marcado</small>` : ''}${tkBadge(s)}</button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
     ${dayAlerts(d.id) ? `<div style="padding:4px 14px 0">${dayAlerts(d.id)}</div>` : ''}${rainAlert(d.id) ? `<div style="padding:0 14px">${rainAlert(d.id)}</div>` : ''}<div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
   }).join('');
@@ -839,6 +856,8 @@ function editExp(x) {
 function editDay(id) {
   const d = dayOf(id), i = dayIdx(id); if (!d) return;
   modal(`<h2>Dia ${i + 1}</h2><form id="fDay"><input type="hidden" name="xid" value="${esc(id)}"><label class="f">Título<input name="title" maxlength="50" value="${esc(d.title || '')}" placeholder="Ex.: Centro e Pão de Açúcar"></label><label class="f">Data<input type="date" name="date" value="${esc(d.date || '')}"></label>
+  <label class="check"><input type="checkbox" name="ret" ${returnsHome(id) ? 'checked' : ''}>Voltar para a hospedagem no fim do dia</label>
+  <p class="tiny mut" style="margin:-8px 0 14px">Padrão: volta todos os dias, menos no último (dia de ir embora).</p>
   <div class="btns fill"><button type="button" class="btn line" data-act="delday" data-id="${esc(id)}">${ico('trash', 'sm')}Excluir dia</button><button class="btn pri">Salvar</button></div></form>`);
 }
 function editTrip() {
@@ -884,7 +903,7 @@ function sanitize(o) {
   const cleanStop = s => ({ id: str(s.id, 40), day: str(s.day, 40), order: num(s.order), name: str(s.name, 80), cat: CATS[s.cat] ? s.cat : 'outro', time: /^\d\d:\d\d$/.test(s.time) ? s.time : '', note: str(s.note, 500), lat: Number.isFinite(+s.lat) && s.lat !== null ? +s.lat : undefined, lng: Number.isFinite(+s.lng) && s.lng !== null ? +s.lng : undefined, addr: str(s.addr, 160), dur: Math.max(0, Math.min(900, Math.round(num(s.dur)))) || undefined, tk: TK[s.tk] ? s.tk : undefined, tkurl: safeUrl(str(s.tkurl, 300)) || undefined, tkcode: str(s.tkcode, 80) || undefined, open: /^\d\d:\d\d$/.test(s.open) ? s.open : undefined, close: /^\d\d:\d\d$/.test(s.close) ? s.close : undefined, last: /^\d\d:\d\d$/.test(s.last) ? s.last : undefined, offd: Array.isArray(s.offd) ? s.offd.filter(x => Number.isInteger(x) && x >= 0 && x <= 6).slice(0, 7) : undefined, u: num(s.u) });
   return {
     trip: { name: str(t.name, 60) || 'Viagem', people: [str(t.people?.[0], 24) || 'Eu', str(t.people?.[1], 24) || 'Acompanhante'], budget: num(t.budget), mode: t.mode === 'car' ? 'car' : 'foot', wait: Number.isFinite(+t.wait) ? Math.max(0, Math.min(30, +t.wait)) : 8, traffic: TRAFFIC[t.traffic] ? t.traffic : 'normal', u: num(t.u) },
-    days: (o.d || o.days || []).filter(d => d && d.id).map(d => ({ id: str(d.id, 40), date: pdate(d.date) ? d.date : '', title: str(d.title, 50), mode: d.mode === 'foot' ? 'foot' : d.mode === 'car' ? 'car' : undefined, u: num(d.u) })),
+    days: (o.d || o.days || []).filter(d => d && d.id).map(d => ({ id: str(d.id, 40), date: pdate(d.date) ? d.date : '', title: str(d.title, 50), mode: d.mode === 'foot' ? 'foot' : d.mode === 'car' ? 'car' : undefined, ret: typeof d.ret === 'boolean' ? d.ret : undefined, u: num(d.u) })),
     stops: (o.s || o.stops || []).filter(s => s && s.id).map(cleanStop).map(s => { if (!(hasLL(s))) { delete s.lat; delete s.lng; } return s; }),
     exps: (o.e || o.exps) ? (o.e || o.exps).filter(x => x && x.id).map(x => ({ id: str(x.id, 40), desc: str(x.desc, 60), amount: Math.round(num(x.amount) * 100) / 100, cat: ECATS[x.cat] ? x.cat : 'outro', payer: x.payer === 1 ? 1 : 0, split: ['p0', 'p1'].includes(x.split) ? x.split : 'both', day: str(x.day, 40), at: num(x.at), u: num(x.u) })) : null,
     stays: (o.h || o.stays || []).filter(h => h && h.id && Number.isFinite(+h.lat) && Number.isFinite(+h.lng) && h.lat !== null).map(h => ({ id: str(h.id, 40), name: str(h.name, 60) || 'Hospedagem', lat: +h.lat, lng: +h.lng, addr: str(h.addr, 160), from: pdate(h.from) ? h.from : '', to: pdate(h.to) ? h.to : '', u: num(h.u) })),
@@ -911,12 +930,14 @@ function tripText(o = {}) {
   if (ss.length) L.push('Hospedagem: ' + ss.map(h => `${h.name}${h.addr ? ' (' + h.addr.replace(/ · /g, ', ') + ')' : ''}${h.from || h.to ? ` – de ${h.from ? fmtDay(h.from, { day: 'numeric', month: 'short' }) : 'início'} a ${h.to ? fmtDay(h.to, { day: 'numeric', month: 'short' }) : 'fim'}` : ''}`).join('; '));
   ds.forEach((d, i) => {
     L.push('', `DIA ${i + 1} – ${d.date ? cap(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' })) : 'sem data'}${d.title ? ' – ' + d.title : ''}`);
-    const l = stopsOf(d.id);
+    const l = stopsOf(d.id), scx = schedule(d.id);
     if (!l.length) L.push('(nenhum ponto ainda)');
+    else if (scx.leave != null) L.push(`Saída da hospedagem: ~${hm(scx.leave)}`);
     l.forEach((s, j) => {
       L.push(`${j + 1}. ${s.time ? s.time + ' – ' : ''}${s.name} (${CATS[s.cat]?.[0] || 'Outro'}, ~${fmtDur(durOf(s))} no local)${s.tk === 'buy' ? ' [ingresso: falta comprar]' : s.tk === 'ok' ? ' [ingresso comprado]' : ''}${(() => { const h = hoursOf(s); return !h ? '' : h.closed ? ' [fechado neste dia]' : h.close ? ` [aberto ${h.open || '?'}–${h.close}${h.last ? ', última entrada ' + h.last : ''}]` : ''; })()}${o.addr && s.addr ? ' – ' + s.addr.replace(/ · /g, ', ') : ''}`);
       if (o.notes && s.note) L.push(`   Nota: ${s.note}`);
     });
+    if (scx.back != null) L.push(`Volta à hospedagem: chegada ~${hm(scx.back)}`);
   });
   if (o.exp && D.exps.length) { const tot = D.exps.reduce((a, x) => a + num(x.amount), 0); L.push('', `GASTOS ATÉ AGORA: ${brl(tot)}${D.trip.budget ? ' de um orçamento de ' + brl(D.trip.budget) : ''}`); }
   return L.join('\n');
@@ -1102,7 +1123,7 @@ document.addEventListener('submit', e => {
     upsert('exps', { id: f.xid.value, desc: f.desc.value.trim(), amount, cat: f.cat.value, payer: +f.payer.value, split: f.split.value, day: f.day.value, at: old?.at || Date.now() }); mclose(); commit(); toast('Gasto salvo'); return; }
   if (fid === 'fStay') { readStayKeep(); if (!hasLL(draftStay)) { toast('Busque o endereço da hospedagem'); return; } if (!draftStay.name) { toast('Dê um nome'); return; }
     const h = { ...draftStay }; delete h._auto; upsert('stays', h); mclose(); commit(); toast('Hospedagem salva: aparece em todos os dias'); return; }
-  if (fid === 'fDay') { const d = dayOf(f.xid.value); if (d) { d.title = f.title.value.trim(); d.date = f.date.value; touch(d); } mclose(); commit(); return; }
+  if (fid === 'fDay') { const d = dayOf(f.xid.value); if (d) { d.title = f.title.value.trim(); d.date = f.date.value; d.ret = f.ret.checked; touch(d); } mclose(); commit(); return; }
   if (fid === 'fTrip') { D.trip = touch({ ...D.trip, name: f.tname.value.trim() || D.trip.name, people: [f.p0.value.trim() || 'Eu', f.p1.value.trim() || 'Acompanhante'], budget: money(f.budget.value), wait: +f.wait.value, traffic: TRAFFIC[f.traffic.value] ? f.traffic.value : 'normal' }); mclose(); commit(); return; }
 });
 document.addEventListener('change', async e => {
