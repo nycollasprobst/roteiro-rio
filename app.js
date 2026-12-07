@@ -312,6 +312,94 @@ function liveBox(dayId) {
     ${L.risk.length ? `<div style="margin-top:8px">${L.risk.slice(0, 2).map(s => `<div class="urg bad" style="margin-top:4px"><b>URGENTE</b> Com o horário de agora, ${esc(s.name)}: ${esc(L.by[s.id].hw.msg.charAt(0).toLowerCase() + L.by[s.id].hw.msg.slice(1))}</div>`).join('')}</div>` : ''}`;
 }
 
+
+/* ================= Bike Itaú: estações no mapa (dados abertos GBFS da Tembici, ao vivo) ================= */
+const GBFS = 'https://riodejaneiro.publicbikesystem.net/customer/gbfs/v3.0/';
+const BK = (() => { let c = {}; try { c = JSON.parse(localStorage.getItem('rr-bikes') || '{}'); } catch (e) { } return { on: (() => { try { return localStorage.getItem('rr-bike') === '1'; } catch (e) { return false; } })(), st: Array.isArray(c.st) ? c.st : [], at: c.at || 0, loading: false, err: false }; })();
+let bikeMarkers = [], bikeTimer = null;
+const bkName = n => String(n || 'Estação').replace(/^\s*\d+\s*[-–]\s*/, '').trim() || 'Estação';
+const jget = async u => { const r = await fetch(u, { cache: 'no-store' }); if (!r.ok) throw 0; return r.json(); };
+async function bikesGBFS() {
+  const [info, stat] = await Promise.all([jget(GBFS + 'station_information'), jget(GBFS + 'station_status')]);
+  const S = {}; for (const x of (stat.data && stat.data.stations) || []) S[x.station_id] = x;
+  return ((info.data && info.data.stations) || []).filter(x => Number.isFinite(+x.lat) && Number.isFinite(+x.lon)).map(x => {
+    const t = S[x.station_id] || {}, nm = Array.isArray(x.name) ? ((x.name.find(n => /pt/i.test(n.language || '')) || x.name[0] || {}).text) : x.name;
+    const eb = (t.vehicle_types_available || []).filter(v => /^e/i.test(v.vehicle_type_id || '')).reduce((a, v) => a + (+v.count || 0), 0);
+    return { id: String(x.station_id), name: bkName(nm), lat: +x.lat, lng: +x.lon, cap: +x.capacity || 0, bikes: +(t.num_vehicles_available ?? t.num_bikes_available ?? 0) || 0, docks: +(t.num_docks_available ?? 0) || 0, eb, ok: t.is_renting !== false && t.is_renting !== 0 && t.is_installed !== false && t.is_installed !== 0 };
+  });
+}
+async function bikesCityBikes() {
+  const j = await jget('https://api.citybik.es/v2/networks/bikerio?fields=stations');
+  return ((j.network && j.network.stations) || []).map(x => ({ id: String(x.id), name: bkName(x.name), lat: +x.latitude, lng: +x.longitude, cap: 0, bikes: +x.free_bikes || 0, docks: +x.empty_slots || 0, eb: +(x.extra && x.extra.ebikes) || 0, ok: !(x.extra && x.extra.renting === 0) })).filter(x => Number.isFinite(x.lat) && Number.isFinite(x.lng));
+}
+async function loadBikes(force) {
+  if (BK.loading || !navigator.onLine) return; if (!force && BK.st.length && Date.now() - BK.at < 110000) return;
+  BK.loading = true; bikeFab();
+  let st = null; try { st = await bikesGBFS(); } catch (e) { try { st = await bikesCityBikes(); } catch (e2) { } }
+  BK.loading = false;
+  if (st && st.length) { BK.st = st; BK.at = Date.now(); BK.err = false; try { localStorage.setItem('rr-bikes', JSON.stringify({ at: BK.at, st })); } catch (e) { } }
+  else { BK.err = true; if (BK.on && !BK.st.length) toast('Não consegui carregar as estações da Bike Itaú agora'); }
+  bikeFab(); drawBikes(); if (U.place && U.place.bike) { const n = BK.st.find(x => x.id === U.place.bike.id); if (n) U.place.bike = n; } if (U.sel || U.place || U.tab === 'hoje') renderSheet();
+}
+function bikeFab() { const b = $('#bBike'); if (!b) return; b.classList.toggle('bk', BK.on); b.classList.toggle('busy', BK.on && BK.loading); b.setAttribute('aria-pressed', BK.on); }
+function toggleBikes() {
+  BK.on = !BK.on; try { localStorage.setItem('rr-bike', BK.on ? '1' : '0'); } catch (e) { }
+  bikeFab(); clearInterval(bikeTimer); bikeTimer = null;
+  if (BK.on) { loadBikes(true); bikeTimer = setInterval(() => { if (!document.hidden) loadBikes(); }, 120000); toast(BK.st.length ? 'Bike Itaú ligado: o número é de bicicletas livres agora' : 'Carregando estações da Bike Itaú…'); if (map && map.getZoom() < 11.8) { const d = curDay(), nx = d && stopsOf(d).find(x => !isDone(x.id) && hasLL(x)), t = U.pos && hav(U.pos, { lat: -22.93, lng: -43.2 }) < 40 ? U.pos : nx || null; if (t) flyTo(t.lng, t.lat, 13.5); else map.easeTo({ zoom: 12.5, duration: 600 }); } }
+  else toast('Estações da Bike Itaú escondidas');
+  drawBikes(); renderSheet();
+}
+function drawBikes() {
+  if (!map) return;
+  bikeMarkers.forEach(m => m.remove()); bikeMarkers = [];
+  const src = map.getSource && map.getSource('bikes');
+  if (src) src.setData({ type: 'FeatureCollection', features: BK.on ? BK.st.map(x => ({ type: 'Feature', properties: { id: x.id, e: x.bikes ? 0 : 1 }, geometry: { type: 'Point', coordinates: [x.lng, x.lat] } })) : [] });
+  if (!BK.on || !BK.st.length || map.getZoom() < 11.8) return;
+  const b = map.getBounds(), c = map.getCenter(), cc = { lat: c.lat, lng: c.lng };
+  const vis = BK.st.filter(x => b.contains([x.lng, x.lat])).sort((x, y) => hav(cc, x) - hav(cc, y)).slice(0, 90);
+  for (const x of vis) {
+    const el = document.createElement('div'); el.className = 'bkm';
+    el.innerHTML = `<button class="bkb${!x.ok ? ' off' : x.bikes ? '' : ' empty'}${U.place && U.place.bike && U.place.bike.id === x.id ? ' sel' : ''}" aria-label="Bike Itaú ${esc(x.name)}: ${x.bikes} bicicletas">${ico('bike')}<b>${x.ok ? x.bikes : '×'}</b></button>`;
+    el.addEventListener('click', ev => { ev.stopPropagation(); openBike(x.id); });
+    bikeMarkers.push(new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -7] }).setLngLat([x.lng, x.lat]).addTo(map));
+  }
+}
+function openBike(id) {
+  const x = BK.st.find(y => y.id === id); if (!x) return;
+  closePlaceSilent(); U.sel = null; U.stay = null; U.place = { bike: x, name: x.name, lat: x.lat, lng: x.lng };
+  renderSheet(); if (U.snap !== 'half') setSnap('half'); flyTo(x.lng, x.lat, 15.5); setTimeout(drawBikes, 900);
+}
+const bkAge = () => { if (!BK.at) return ''; const m = Math.round((Date.now() - BK.at) / 60000); return m < 1 ? 'agora há pouco' : m < 60 ? `há ${m} min` : 'às ' + new Date(BK.at).toTimeString().slice(0, 5); };
+const nearBike = (p, need, max = 0.6) => { let best = null, bd = 1e9; for (const x of BK.st) { if (!x.ok || (need === 'bike' && !x.bikes) || (need === 'dock' && !x.docks)) continue; const d = hav(p, x); if (d < bd) { bd = d; best = x; } } return best && bd <= max ? [best, bd] : null; };
+// a pé × bike × Uber, com estimativas no mesmo critério (bike: 12 km/h + 4 min para retirar e devolver)
+function tripCompare(from, to) {
+  const km = hav(from, to) * 1.3, walk = km / 4.5 * 60, car = carLeg(km / (km > 40 ? 80 : 38) * 3600, km * 1000, false)[0] / 60;
+  const A = nearBike(from, 'bike'), B = nearBike(to, 'dock');
+  const bike = A && B && A[0].id !== B[0].id ? (A[1] * 1.3 / 4.5 * 60) + 2 + (hav(A[0], B[0]) * 1.3 / 12 * 60) + 2 + (B[1] * 1.3 / 4.5 * 60) : null;
+  return { km, walk, car, bike, A, B };
+}
+function bikeCompareBox(from, to, fromTxt) {
+  if (!BK.on || !BK.st.length || !from || !to || !hasLL(to)) return '';
+  const T = tripCompare(from, to); if (T.km > 40) return '';
+  const opts = [['walk', 'A pé', T.walk], ['bike', 'Bike Itaú', T.bike], ['car', 'Uber', T.car]].filter(o => o[2] != null && (o[0] !== 'walk' || T.km < 9)), best = opts.reduce((a, o) => o[2] < a[2] ? o : a, opts[0]);
+  const fm = m => fmtDur(Math.max(1, Math.round(m)));
+  return `<div class="bkcmp"><div class="bkh">${ico('bike', 'sm')}<b>Qual o jeito mais rápido?</b><small>${esc(fromTxt)}</small></div><div class="bkopts">${opts.map(o => `<div class="${o === best ? 'best' : ''}${o[0] === 'bike' ? ' bk' : ''}"><small>${o[1]}</small><b>≈ ${fm(o[2])}</b>${o === best ? '<em>mais rápido</em>' : ''}</div>`).join('')}</div>
+    ${T.bike != null ? `<p class="tiny" style="margin:8px 0 0">Retire na <button class="lnk" data-act="bike" data-id="${esc(T.A[0].id)}">${esc(T.A[0].name)}</button> (${fmtKm(T.A[1])}, ${T.A[0].bikes} bikes) e devolva na <button class="lnk" data-act="bike" data-id="${esc(T.B[0].id)}">${esc(T.B[0].name)}</button> (${fmtKm(T.B[1])} do destino, ${T.B[0].docks} vagas).</p>`
+      : `<p class="tiny mut" style="margin:8px 0 0">Bike Itaú não compensa aqui: ${!T.A ? 'nenhuma estação com bicicleta a até 600 m da saída' : !T.B ? 'nenhuma estação com vaga a até 600 m do destino' : 'a mesma estação serve a saída e o destino'}.</p>`}
+    <p class="tiny mut" style="margin:4px 0 0">Estimativas · bicicletas atualizadas ${bkAge()}</p></div>`;
+}
+function renderBikeCard() {
+  const x = U.place.bike, away = U.pos ? hav(U.pos, x) : null;
+  const near = D.created ? D.stops.filter(s => hasLL(s) && hav(s, x) < 0.5).sort((a, b) => hav(a, x) - hav(b, x)).slice(0, 3) : [];
+  return `<div class="shead"><button class="btn line ic sm" data-act="closeplace" aria-label="Fechar">${ico('x', 'sm')}</button><div style="flex:1"><div class="eyebrow" style="color:#ec7000">Bike Itaú · estação</div><h2>${esc(x.name)}</h2></div></div>
+  ${!x.ok ? `<div class="banner warnb">${ico('info', 'sm')}<span>Estação fora de operação no momento.</span></div>` : ''}
+  <div class="plan bkplan"><div><small>Bicicletas livres</small><b>${x.bikes}</b>${x.eb ? `<small>${x.eb} elétrica${x.eb > 1 ? 's' : ''}</small>` : ''}</div><div><small>Vagas p/ devolver</small><b>${x.docks}</b></div><div><small>${away != null ? 'De você' : 'Capacidade'}</small><b>${away != null ? fmtKm(away) : (x.cap || x.bikes + x.docks)}</b>${away != null ? `<small>≈ ${fmtDur(Math.max(1, Math.round(away * 1.3 / 4.5 * 60)))} a pé</small>` : ''}</div></div>
+  <p class="tiny mut" style="margin:-4px 0 12px">Atualizado ${bkAge()}. Os números mudam a todo momento.</p>
+  ${near.length ? `<div class="eyebrow" style="margin:0 0 6px">Perto do seu roteiro</div><div class="stack8" style="margin-bottom:12px">${near.map(s => `<button class="li" style="border-radius:12px;background:var(--surface)" data-act="stop" data-id="${esc(s.id)}"><span class="lic" style="background:${dcol(s.day)};color:#fff">${ico(pinIcon(s), 'sm')}</span><span><b>${esc(s.name)}</b><small>Dia ${dayIdx(s.day) + 1} · a ${fmtKm(hav(s, x))} desta estação</small></span>${ico('chev', 'chev')}</button>`).join('')}</div>` : ''}
+  <div class="btns fill"><a class="btn pri" style="background:#ec7000" href="https://www.google.com/maps/dir/?api=1&destination=${x.lat},${x.lng}&travelmode=walking" target="_blank" rel="noopener">${ico('walk')}Ir a pé até a estação</a></div>
+  <div class="btns fill" style="margin-top:8px"><a class="btn line sm" href="https://bikeitau.com.br/bikerio/" target="_blank" rel="noopener">${ico('bike', 'sm')}Planos e app Bike Itaú</a></div>`;
+}
+
 /* ================= foto e resumo de cada lugar (Wikipédia em português) ================= */
 const WK = (() => { try { return JSON.parse(localStorage.getItem('rr-wiki') || '{}'); } catch (e) { return {}; } })();
 const saveWK = () => { try { const k = Object.keys(WK); if (k.length > 150) for (const x of k.slice(0, k.length - 150)) delete WK[x]; localStorage.setItem('rr-wiki', JSON.stringify(WK)); } catch (e) { } };
@@ -473,12 +561,15 @@ function initMap() {
   map.on('style.load', () => { addLayers(); mapReady = true; drawRoutes(); });
   map.on('load', () => { fitView(true); });
   map.on('click', onMapClick);
+  let bkT = null; map.on('moveend', () => { if (!BK.on) return; clearTimeout(bkT); bkT = setTimeout(drawBikes, 120); });
   let lp = null;
   map.on('touchstart', e => { if (e.originalEvent.touches.length !== 1) { clearTimeout(lp); return; } const pt = e.lngLat; lp = setTimeout(() => onLongPress(pt), 550); });
   ['touchend', 'touchmove', 'movestart', 'touchcancel'].forEach(ev => map.on(ev, () => clearTimeout(lp)));
   map.on('contextmenu', e => onLongPress(e.lngLat));
 }
 function addLayers() {
+  if (!map.getSource('bikes')) { map.addSource('bikes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    map.addLayer({ id: 'bike-dot', type: 'circle', source: 'bikes', maxzoom: 11.8, paint: { 'circle-color': ['case', ['==', ['get', 'e'], 1], '#98a2b3', '#ec7000'], 'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 3, 13, 6], 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } }); setTimeout(drawBikes, 0); }
   if (map.getSource('routes')) return;
   map.addSource('routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'route-case', type: 'line', source: 'routes', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 5, 15, 10], 'line-opacity': ['get', 'o'] } });
@@ -535,8 +626,9 @@ function fitView(instant) {
 function flyTo(lng, lat, z = 15.5) { if (map) map.flyTo({ center: [lng, lat], zoom: Math.max(map.getZoom(), z), padding: padding(), duration: 800 }); }
 function setStyle(k) { if (!map || !STYLE[k]) return; D.style = k; save(); mapReady = false; map.setStyle(STYLE[k]); renderLayers(); }
 function onMapClick(e) {
-  if (U.pick || (e.originalEvent && e.originalEvent.target && e.originalEvent.target.closest && e.originalEvent.target.closest('.pin,.drop,.me,.homepin'))) return;
+  if (U.pick || (e.originalEvent && e.originalEvent.target && e.originalEvent.target.closest && e.originalEvent.target.closest('.pin,.drop,.me,.homepin,.bkb'))) return;
   $('#layers').hidden = true;
+  if (BK.on && map.getLayer('bike-dot')) { const bf = map.queryRenderedFeatures([[e.point.x - 10, e.point.y - 10], [e.point.x + 10, e.point.y + 10]], { layers: ['bike-dot'] })[0]; if (bf) { openBike(String(bf.properties.id)); return; } }
   const f = map.queryRenderedFeatures(e.point).find(x => x.properties && x.properties.name && /poi|place|landuse|park|water_name|aeroway|transportation_name|mountain/.test((x.layer.id || '') + ' ' + (x.sourceLayer || '')));
   if (f) {
     const p = f.properties; const name = p['name:pt'] || p.name;
@@ -655,7 +747,7 @@ function showPlace(p) {
   dropMarker = new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -6] }).setLngLat([p.lng, p.lat]).addTo(map);
   setSnap('peek'); renderSheet(); flyTo(p.lng, p.lat, 14.5); drawMarkers();
 }
-function closePlace() { U.place = null; if (dropMarker) { dropMarker.remove(); dropMarker = null; } renderSheet(); }
+function closePlace() { const wasBike = U.place && U.place.bike; U.place = null; if (dropMarker) { dropMarker.remove(); dropMarker = null; } renderSheet(); if (wasBike) drawBikes(); }
 
 /* ================= folha deslizante ================= */
 const sheet = $('#sheet');
@@ -739,6 +831,7 @@ function renderHoje() {
       <p class="tiny" style="margin:6px 0 0;color:var(--ink-2)">Chegada prevista <b>${hm(sc.by[nx.id].arr)}</b> · saída <b>${hm(sc.by[nx.id].dep)}</b>${sc.by[nx.id].late ? ` <span style="color:var(--acc)">· ${fmtDur(sc.by[nx.id].late)} depois do horário marcado</span>` : ''}${sc.by[nx.id].hrs && sc.by[nx.id].hrs.last ? ` · última entrada <b>${esc(sc.by[nx.id].hrs.last)}</b>` : ''}</p>${sc.by[nx.id].hw ? `<div style="margin-top:8px">${urgPill(sc.by[nx.id].hw)}</div>` : ''}
       ${nx.note ? `<p class="tiny" style="margin:8px 0 0;color:var(--ink-2)">${esc(nx.note)}</p>` : ''}</div></div>
       ${hasLL(nx) ? liveBox(id) : ''}
+      ${hasLL(nx) && BK.on ? (() => { const pv = prevOf(nx), st = stayFor(id), f = U.pos && hav(U.pos, nx) < 40 ? [U.pos, 'Saindo de onde você está'] : pv ? [pv[0], `Do ponto ${pv[1]}`] : st ? [st, 'Da hospedagem'] : null; return f ? bikeCompareBox(f[0], nx, f[1]) : ''; })() : ''}
       ${hasLL(nx) ? routeButtons(nx, n, c) + `<div class="btns fill"><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei no ${n}</button></div>` : `<div class="btns fill"><button class="btn pri" data-act="edit" data-id="${esc(nx.id)}">${ico('pin')}Definir local</button><button class="btn tonal" data-act="done" data-id="${esc(nx.id)}">${ico('check')}Cheguei</button></div>`}
       ${after ? `<p class="tiny mut" style="margin:12px 0 0">Depois: <b style="color:var(--ink)">${esc(after.name)}</b>${after.time ? ' às ' + esc(after.time) : ''}${legs[after.id] ? ' · ' + fmtMin(legs[after.id][0]) : ''}</p>` : '<p class="tiny mut" style="margin:12px 0 0">Última parada do dia</p>'}</div>`;
   } else {
@@ -813,7 +906,7 @@ function renderMais() {
   h += `<div class="sec"><h3>Dados</h3></div><div class="list">${D.created ? `<button class="li" data-act="export"><span class="lic">${ico('download')}</span><span><b>Baixar cópia de segurança</b><small>Arquivo com todo o roteiro e gastos</small></span>${ico('chev', 'chev')}</button>` : ''}
     <label class="li" style="cursor:pointer"><span class="lic">${ico('upload')}</span><span><b>Restaurar de um arquivo</b><small>Abre uma cópia de segurança</small></span><input type="file" id="importFile" accept="application/json,.json" hidden></label>
     ${D.created ? `<button class="li" data-act="wipe"><span class="lic" style="background:#fff1ef;color:var(--acc)">${ico('trash')}</span><span><b>Apagar viagem deste aparelho</b><small>Não afeta o celular da outra pessoa</small></span></button>` : ''}</div>
-    <p class="tiny mut" style="margin:16px 2px 0">Mapa © OpenStreetMap, OpenMapTiles, OpenFreeMap. Rotas: OSRM / FOSSGIS. Busca: Photon (Komoot) e Nominatim. Fotos e resumos: Wikipédia (CC BY-SA). Os dados ficam salvos só neste aparelho.</p>`;
+    <p class="tiny mut" style="margin:16px 2px 0">Mapa © OpenStreetMap, OpenMapTiles, OpenFreeMap. Rotas: OSRM / FOSSGIS. Busca: Photon (Komoot) e Nominatim. Fotos e resumos: Wikipédia (CC BY-SA). Estações: Bike Itaú / Tembici (dados abertos GBFS). Os dados ficam salvos só neste aparelho.</p>`;
   return h;
 }
 function hoursBlock(s, P) {
@@ -844,7 +937,8 @@ function renderStopCard(id) {
   ${s.addr ? `<p class="tiny mut" style="margin:0 0 10px">${esc(s.addr)}</p>` : ''}${s.note ? `<div class="soft tiny" style="margin:0 0 14px;white-space:pre-wrap">${esc(s.note)}</div>` : ''}
   ${(() => { if (!hasLL(s)) return `<div class="btns fill" style="margin-bottom:10px"><button class="btn pri" data-act="edit" data-id="${esc(s.id)}">${ico('pin')}Definir local no mapa</button></div>`;
     const nt = nextOf(s), hl = homeLink(s, s.day, n);
-    return `<div class="eyebrow" style="margin:0 0 8px">Como chegar ao ponto ${n}</div>${routeButtons(s, n, c)}
+    const pv = prevOf(s), from = U.pos && !isDone(s.id) && hav(U.pos, s) < 40 ? [U.pos, 'Saindo de onde você está'] : pv ? [pv[0], `Do ponto ${pv[1]} (${pv[0].name})`] : stayFor(s.day) ? [stayFor(s.day), 'Da hospedagem'] : null;
+    return `<div class="eyebrow" style="margin:0 0 8px">Como chegar ao ponto ${n}</div>${from ? bikeCompareBox(from[0], s, from[1]) : ''}${routeButtons(s, n, c)}
     ${nt || hl ? `<div class="eyebrow" style="margin:14px 0 8px">Saindo daqui</div><div class="stack8">${nt ? `<a class="legl" href="${gmLeg(s, nt[0])}" target="_blank" rel="noopener"><b>${n} → ${nt[1]}</b><span>${esc(nt[0].name)}</span><em>${ico('nav', 'sm')}Maps</em></a>` : ''}${hl}</div>` : ''}<div style="height:12px"></div>`; })()}
   <div class="btns fill"><button class="btn tonal" data-act="toggle" data-id="${esc(s.id)}">${ico('check')}${isDone(s.id) ? 'Desmarcar visita' : 'Já visitei'}</button><button class="btn line" data-act="edit" data-id="${esc(s.id)}">${ico('edit')}Editar</button></div>`;
 }
@@ -861,6 +955,7 @@ function renderStayCard(id) {
   <div class="btns fill"><button class="btn tonal sm" data-act="athome">${ico('check', 'sm')}Estou na hospedagem</button><button class="btn line sm" data-act="editstay" data-id="${esc(h.id)}">${ico('edit', 'sm')}Editar</button></div>`;
 }
 function renderPlaceCard() {
+  if (U.place.bike) return renderBikeCard();
   const p = U.place, ds = days(), cd = curDay();
   return `<div class="shead"><button class="btn line ic sm" data-act="closeplace" aria-label="Fechar">${ico('x', 'sm')}</button><div style="flex:1"><div class="eyebrow">${esc(p.kind || CATS[p.cat]?.[0] || 'Lugar')}</div><h2>${esc(p.name)}</h2></div></div>
   ${p.sub ? `<p class="tiny mut" style="margin:-6px 0 14px">${esc(p.sub)}</p>` : ''}
@@ -1177,6 +1272,7 @@ document.addEventListener('click', async e => {
     case 'share': share(); break;
     case 'tickets': ticketsModal(); break;
     case 'ohuse': { readStopKeep(); const c = OH[ohKey(draft)], r = c && parseOH(c.oh, weekdayOf(draft.day)); if (r && !r.closed) { draft.open = r.open; draft.close = r.close; } editStop(draft); break; }
+    case 'bike': openBike(id); break;
     case 'live': locate(true); toast('Procurando sua localização…'); break;
     case 'wkhide': { const s = D.stops.find(x => x.id === id); if (s) { WK[wkKey(s)] = { hide: true, at: Date.now() }; saveWK(); renderSheet(); toast('Foto e resumo ocultados'); } break; }
     case 'tkok': case 'tkbuy': case 'tkno': { const s = D.stops.find(x => x.id === id); if (s) { s.tk = a === 'tkok' ? 'ok' : a === 'tkbuy' ? 'buy' : 'no'; touch(s); commit(); if (!$('#modal').hidden && a === 'tkok') ticketsModal(); toast(a === 'tkok' ? 'Ingresso marcado como comprado' : a === 'tkbuy' ? 'Adicionado aos ingressos para comprar' : 'Ok, sem ingresso'); } break; }
@@ -1243,6 +1339,7 @@ document.addEventListener('change', async e => {
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('#modal').hidden) mclose(); else if (!$('#results').hidden) showResults(null); else if (!$('#layers').hidden) $('#layers').hidden = true; } });
 $('#bLayers').addEventListener('click', () => { const L = $('#layers'); L.hidden = !L.hidden; renderLayers(); });
+$('#bBike').addEventListener('click', toggleBikes);
 $('#bFit').addEventListener('click', () => { closePlaceSilent(); fitView(); });
 $('#bLocate').addEventListener('click', () => locate());
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); U.deferred = e; });
@@ -1257,6 +1354,8 @@ requestAnimationFrame(() => { setSnap(D.created ? 'half' : 'full'); render(); ch
 // localização já permitida antes: liga sozinha (sem mexer no mapa) para calcular a chegada ao vivo
 try { if (navigator.permissions && navigator.geolocation) navigator.permissions.query({ name: 'geolocation' }).then(p => { if (p.state === 'granted' && D.created) locate(true); }).catch(() => { }); } catch (e) { }
 // a cada minuto, atualiza a tela Hoje (horário de chegada muda com o relógio)
+bikeFab(); if (BK.on) { loadBikes(true); bikeTimer = setInterval(() => { if (!document.hidden) loadBikes(); }, 120000); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && BK.on) loadBikes(); });
 setInterval(() => { if (!document.hidden && D.created && (U.tab === 'hoje' || U.sel) && !U.place && $('#modal').hidden) renderSheet(); }, 60000);
 addEventListener('online', () => { if (D.created) queueWiki(visibleDays().flatMap(id => stopsOf(id))); });
 if ('serviceWorker' in navigator && location.protocol === 'https:') {

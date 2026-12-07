@@ -354,3 +354,25 @@ h1,h2,h3,.num{font-family:var(--head);margin:0;letter-spacing:-.01em;line-height
 .wk.sk i{display:block;height:10px;margin:12px 13px 0;border-radius:6px;background:#e6e9ee}.wk.sk i+i{width:60%}
 @keyframes sh{to{background-position:-200% 0}}
 .stop .sth{width:44px;height:44px;flex:none;border-radius:12px;object-fit:cover;background:var(--surface)}
+
+/* Bike Itaú */
+.fab.bk{background:#ec7000;color:#fff}
+.fab.busy svg{animation:bkspin 1s linear infinite}
+@keyframes bkspin{50%{opacity:.4}}
+.bkm{z-index:1}.maplibregl-marker.mk{z-index:3}
+.bkb{position:relative;display:flex;align-items:center;gap:3px;height:28px;padding:0 8px 0 6px;border-radius:14px;background:#ec7000;color:#fff;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.3);font:800 13px var(--head);cursor:pointer}
+.bkb::after{content:"";position:absolute;left:50%;bottom:-7px;width:10px;height:10px;background:inherit;border-right:2px solid #fff;border-bottom:2px solid #fff;transform:translateX(-50%) rotate(45deg);border-radius:0 0 3px 0}
+.bkb .i{width:16px;height:16px;stroke-width:2.3}
+.bkb.empty{background:#98a2b3}.bkb.off{background:#667085;opacity:.75}
+.bkb.sel{transform:scale(1.2);box-shadow:0 0 0 4px rgba(236,112,0,.3),0 2px 8px rgba(0,0,0,.3)}
+
+.bkplan b{color:#ec7000}.bkplan small+b+small,.bkplan div small:last-child:not(:first-child){display:block;margin-top:1px}
+.bkcmp{margin:0 0 12px;padding:12px;border-radius:16px;background:#fff7f0;border:1px solid #fcd9bd}
+.bkcmp .bkh{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:#b54708;margin-bottom:8px}
+.bkcmp .bkh b{font-size:14px}.bkcmp .bkh small{flex-basis:100%;color:var(--mut);font-size:12px;padding-left:24px;margin-top:-2px}
+.bkopts{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:6px}
+.bkopts div{background:#fff;border-radius:12px;padding:7px 9px;border:1px solid var(--line)}
+.bkopts small{display:block;font-size:11.5px;color:var(--mut)}.bkopts b{font:800 16px var(--head)}
+.bkopts em{display:block;font-style:normal;font-size:11px;font-weight:700;color:#067647}
+.bkopts .best{border-color:#12b76a;background:#ecfdf3}
+.lnk{color:#b54708;font-weight:700;text-decoration:underline;text-underline-offset:2px;padding:0;font-size:inherit}
