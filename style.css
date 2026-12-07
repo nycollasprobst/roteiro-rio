@@ -389,3 +389,9 @@ h1,h2,h3,.num{font-family:var(--head);margin:0;letter-spacing:-.01em;line-height
 .lms button.clr{background:none;color:var(--mut);text-decoration:underline;padding:0 6px}
 .homeuber{margin-top:6px;width:100%;justify-content:center}
 .hlw{min-width:0;display:flex;flex-direction:column}
+.stop{flex-wrap:wrap}
+.lms.in{flex-basis:100%;margin:0 0 4px;padding-left:40px}
+.lms.in span{text-transform:none;letter-spacing:0;font-size:12px}
+.lms.in{margin:2px 0 6px 40px;padding:8px 10px;border-radius:12px;background:color-mix(in srgb,var(--c) 6%,#fff);border:1px solid color-mix(in srgb,var(--c) 18%,var(--line));flex-basis:calc(100% - 40px)}
+.lms.in span{flex-basis:100%;margin:0 0 4px}
+.lms.in button{height:28px;padding:0 9px}
