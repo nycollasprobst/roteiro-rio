@@ -439,7 +439,8 @@ function renderRoteiro() {
     <ol class="stops">${list.map((s, j) => `${j && legLink(s, j, legs) ? `<li class="sleg">${legLink(s, j, legs)}</li>` : ''}<li class="stop"><span class="n">${isDone(s.id) ? ico('check', 'sm') : j + 1}</span><button class="tx" data-act="stop" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(s.time || 'sem horário')} · ${esc(CATS[s.cat]?.[0] || '')}${hasLL(s) ? '' : ' · <span class="warn">sem local</span>'}</small></button><span class="ord"><button data-act="up" data-id="${esc(s.id)}" ${j ? '' : 'disabled'} aria-label="Subir">${ico('up', 'sm')}</button><button data-act="down" data-id="${esc(s.id)}" ${j < list.length - 1 ? '' : 'disabled'} aria-label="Descer">${ico('down', 'sm')}</button></span></li>`).join('')}</ol>
     <div class="dfoot"><button class="btn pri sm" data-act="addstop" data-id="${esc(d.id)}">${ico('plus', 'sm')}Ponto</button>${url ? `<a class="btn line sm" href="${url}" target="_blank" rel="noopener">${ico('nav', 'sm')}Maps</a>` : ''}</div></section>`;
   }).join('');
-  h += `<div class="btns fill">${one ? `<button class="btn line" data-act="view" data-id="all">Ver todos os dias</button>` : ''}<button class="btn line" data-act="addday">${ico('plus')}Adicionar dia</button></div>`;
+  h += `<div class="btns fill">${one ? `<button class="btn line" data-act="view" data-id="all">Ver todos os dias</button>` : ''}<button class="btn line" data-act="addday">${ico('plus')}Adicionar dia</button></div>
+  <div class="btns fill" style="margin-top:10px"><button class="btn tonal" data-act="txtai">${ico('copy')}Copiar roteiro em texto para IA</button></div>`;
   return h;
 }
 function balance() { const paid = [0, 0], owe = [0, 0]; for (const x of D.exps) { const a = num(x.amount), p = x.payer === 1 ? 1 : 0; paid[p] += a; if (x.split === 'p0') owe[0] += a; else if (x.split === 'p1') owe[1] += a; else { owe[0] += a / 2; owe[1] += a / 2; } } return { paid, owe, net: paid[0] - owe[0] }; }
@@ -468,6 +469,7 @@ function renderMais() {
   let h = `<div class="shead"><div><div class="eyebrow">${D.created ? esc(D.trip.name) : 'Roteiro Rio'}</div><h2>Mais</h2></div></div>`;
   const inst = standalone() ? ['Aplicativo instalado', 'Você já está usando o app no celular'] : ['Instalar no celular', isIOS ? 'Safari › Compartilhar › Adicionar à Tela de Início' : 'Coloca o ícone na tela inicial, abre em tela cheia'];
   h += `<div class="list"><button class="li" data-act="install"><span class="lic">${ico('phone')}</span><span><b>${inst[0]}</b><small>${inst[1]}</small></span>${ico('chev', 'chev')}</button>`;
+  if (D.created) h += `<button class="li" data-act="txtai"><span class="lic">${ico('copy')}</span><span><b>Roteiro em texto para IA</b><small>Copie e cole no ChatGPT, Gemini ou Claude</small></span>${ico('chev', 'chev')}</button>`;
   if (D.created) h += `<button class="li" data-act="share"><span class="lic">${ico('share')}</span><span><b>Enviar roteiro para alguém</b><small>Link que abre o roteiro no celular da outra pessoa</small></span>${ico('chev', 'chev')}</button>
     <button class="li" data-act="offline"><span class="lic">${ico('cloud')}</span><span><b>Salvar mapas para usar offline</b><small>Baixa o mapa das regiões do roteiro</small></span>${ico('chev', 'chev')}</button>`;
   h += `</div>`;
@@ -654,6 +656,37 @@ function mergeIn(o, replace) {
   if (!D.created || (o.trip.u || 0) >= (D.trip.u || 0)) D.trip = o.trip;
   D.del = del; D.created = true; U.view = null; U.fitted = ''; commit(); setSnap('half');
 }
+/* ---------- roteiro em texto (para colar numa IA) ---------- */
+function tripText(o = {}) {
+  const ds = days(), L = [], cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  if (o.ask) L.push('Este é o roteiro da minha viagem pelo estado do Rio de Janeiro. Use-o como base para responder minhas perguntas e me dar sugestões: o que encaixar em cada dia, onde comer perto dos pontos, se a ordem faz sentido e quanto tempo levo entre um lugar e outro.', '');
+  L.push(`ROTEIRO: ${D.trip.name}`);
+  const d0 = ds.find(d => d.date)?.date, d1 = [...ds].reverse().find(d => d.date)?.date;
+  if (d0) L.push(`Período: ${fmtDay(d0, { day: 'numeric', month: 'long' })} a ${fmtDay(d1, { day: 'numeric', month: 'long', year: 'numeric' })} (${ds.length} ${ds.length === 1 ? 'dia' : 'dias'})`);
+  L.push(`Viajantes: ${people().join(' e ')} · Deslocamento preferido: ${modeOf() === 'car' ? 'carro' : 'a pé'}`);
+  const ss = stays().filter(hasLL);
+  if (ss.length) L.push('Hospedagem: ' + ss.map(h => `${h.name}${h.addr ? ' (' + h.addr.replace(/ · /g, ', ') + ')' : ''}${h.from || h.to ? ` – de ${h.from ? fmtDay(h.from, { day: 'numeric', month: 'short' }) : 'início'} a ${h.to ? fmtDay(h.to, { day: 'numeric', month: 'short' }) : 'fim'}` : ''}`).join('; '));
+  ds.forEach((d, i) => {
+    L.push('', `DIA ${i + 1} – ${d.date ? cap(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' })) : 'sem data'}${d.title ? ' – ' + d.title : ''}`);
+    const l = stopsOf(d.id);
+    if (!l.length) L.push('(nenhum ponto ainda)');
+    l.forEach((s, j) => {
+      L.push(`${j + 1}. ${s.time ? s.time + ' – ' : ''}${s.name} (${CATS[s.cat]?.[0] || 'Outro'})${o.addr && s.addr ? ' – ' + s.addr.replace(/ · /g, ', ') : ''}`);
+      if (o.notes && s.note) L.push(`   Nota: ${s.note}`);
+    });
+  });
+  if (o.exp && D.exps.length) { const tot = D.exps.reduce((a, x) => a + num(x.amount), 0); L.push('', `GASTOS ATÉ AGORA: ${brl(tot)}${D.trip.budget ? ' de um orçamento de ' + brl(D.trip.budget) : ''}`); }
+  return L.join('\n');
+}
+const TXT_OPTS = { ask: true, addr: true, notes: true, exp: false };
+function shareAI() {
+  const o = TXT_OPTS, box = (k, t) => `<label class="check"><input type="checkbox" data-txt="${k}" ${o[k] ? 'checked' : ''}>${t}</label>`;
+  modal(`<h2>Roteiro em texto para IA</h2><p class="mut" style="margin:-6px 0 12px">Cole no ChatGPT, Gemini ou Claude e pergunte o que quiser. A IA vai saber os dias e tudo o que você vai fazer em cada um.</p>
+  ${box('ask', 'Incluir pedido para a IA usar como base')}${box('addr', 'Incluir endereços')}${box('notes', 'Incluir anotações')}${box('exp', 'Incluir total de gastos')}
+  <label class="f">Prévia<textarea id="txtPrev" readonly style="min-height:200px;font-size:13.5px;line-height:1.45">${esc(tripText(o))}</textarea></label>
+  <div class="btns fill"><button class="btn line" data-act="txtcopy">${ico('copy')}Copiar</button><button class="btn pri" data-act="txtshare">${ico('share')}Compartilhar</button></div>
+  <p class="tiny mut" style="margin:10px 0 0">Em "Compartilhar", escolha direto o app da IA (se aparecer na lista) ou o WhatsApp.</p>`);
+}
 async function share() {
   modal(`<h2>Enviar roteiro</h2><p class="mut" style="margin:-6px 0 14px">A pessoa abre o link no celular e o roteiro entra no app dela. Mudou alguma coisa? Envie de novo: o app junta as novidades sem apagar nada.</p>
   <label class="check"><input type="checkbox" id="shExp" checked>Incluir os gastos</label>
@@ -774,6 +807,9 @@ document.addEventListener('click', async e => {
     case 'layers': $('#layers').hidden = false; renderLayers(); break;
     case 'style': setStyle(id); $('#layers').hidden = true; render(); if (U.tab === 'mais' && U.snap === 'full') setSnap('half'); toast('Mapa: ' + STYLE_NAMES[id]); break;
     case 'share': share(); break;
+    case 'txtai': shareAI(); break;
+    case 'txtcopy': { const t = tripText(TXT_OPTS); try { await navigator.clipboard.writeText(t); toast('Roteiro copiado! Cole na conversa com a IA.'); } catch (err) { const ta = $('#txtPrev'); if (ta) { ta.removeAttribute('readonly'); ta.focus(); ta.select(); } toast('Selecione o texto e copie'); } break; }
+    case 'txtshare': { const t = tripText(TXT_OPTS); if (navigator.share) { try { await navigator.share({ title: 'Roteiro: ' + D.trip.name, text: t }); } catch (err) { } } else { try { await navigator.clipboard.writeText(t); toast('Roteiro copiado! Cole na conversa com a IA.'); } catch (err) { toast('Use o botão Copiar'); } } break; }
     case 'sharelink': { const url = await shareUrl(); if (navigator.share) { try { await navigator.share({ title: D.trip.name, text: `Roteiro: ${D.trip.name}`, url }); mclose(); } catch (err) { } } else { try { await navigator.clipboard.writeText(url); toast('Link copiado'); } catch (err) { toast('Não consegui copiar'); } } break; }
     case 'copylink': { const url = await shareUrl(); try { await navigator.clipboard.writeText(url); toast('Link copiado. Cole no WhatsApp.'); } catch (err) { $('#mbody').insertAdjacentHTML('beforeend', `<label class="f" style="margin-top:12px">Copie o link<textarea readonly>${esc(url)}</textarea></label>`); } break; }
     case 'walink': { const url = await shareUrl(); location.href = 'https://wa.me/?text=' + encodeURIComponent(`Roteiro da nossa viagem (${D.trip.name}): ${url}`); break; }
@@ -821,6 +857,7 @@ document.addEventListener('submit', e => {
   if (fid === 'fTrip') { D.trip = touch({ ...D.trip, name: f.tname.value.trim() || D.trip.name, people: [f.p0.value.trim() || 'Eu', f.p1.value.trim() || 'Acompanhante'], budget: money(f.budget.value) }); mclose(); commit(); return; }
 });
 document.addEventListener('change', async e => {
+  if (e.target.dataset && e.target.dataset.txt) { TXT_OPTS[e.target.dataset.txt] = e.target.checked; const p = $('#txtPrev'); if (p) p.value = tripText(TXT_OPTS); return; }
   if (e.target.name === 'day' && e.target.closest('#fStop')) { readStopKeep(); draft._pos = 0; editStop(draft); return; }
   if (e.target.id !== 'importFile' || !e.target.files[0]) return;
   try { const o = sanitize(JSON.parse(await e.target.files[0].text())); U.incoming = o;
